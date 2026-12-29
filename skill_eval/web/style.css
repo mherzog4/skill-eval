@@ -1,0 +1,37 @@
+:root { color-scheme: light; font: 16px/1.55 system-ui, sans-serif; color: #182d35; background: #f3f5f4; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+header, footer { padding: 1.2rem max(1.2rem, calc((100vw - 1250px) / 2)); background: #163c3d; color: #fff; }
+header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+header a { font-size: 1.5rem; font-weight: 750; color: #fff; text-decoration: none; }
+header p { margin: .25rem 0; color: #d1e4df; }
+main { max-width: 1250px; margin: auto; padding: 1.5rem; }
+nav, .actions { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; }
+h1 { font-size: 1.7rem; margin-bottom: 0; overflow-wrap: anywhere; }
+h2 { font-size: 1.05rem; margin-top: 0; }
+h3 { font-size: 1rem; }
+.layout { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(300px, 1fr); gap: 1.5rem; align-items: start; }
+section, aside, article > details { background: #fff; border: 1px solid #ced9d5; border-radius: .5rem; padding: 1.2rem; margin-bottom: 1rem; }
+aside { position: sticky; top: 1rem; }
+.output { border-left: 5px solid #287b6c; }
+.tool { border-left: 4px solid #6a5d98; }
+.assistant { border-left: 4px solid #387cad; }
+details { padding: .4rem .7rem; margin: .6rem 0; }
+summary { cursor: pointer; font-weight: 650; overflow-wrap: anywhere; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; font: .9rem/1.6 ui-monospace, monospace; margin-bottom: 0; }
+button, select, textarea { font: inherit; }
+button, select { min-height: 44px; border: 1px solid #79918a; border-radius: .3rem; background: #fff; color: #182d35; padding: .5rem .8rem; cursor: pointer; }
+button:hover { background: #edf4f1; }
+button:disabled { cursor: default; opacity: .5; }
+select { max-width: 45%; }
+textarea { display: block; width: 100%; padding: .6rem; border: 1px solid #79918a; border-radius: .3rem; resize: vertical; }
+label { display: block; font-weight: 650; margin: 1rem 0 .4rem; }
+nav label { margin: 0; }
+#pass[aria-pressed="true"] { background: #1a6852; color: #fff; }
+#fail[aria-pressed="true"] { background: #9a3434; color: #fff; }
+#notice { min-height: 1.6em; padding: .5rem .8rem; background: #e2ede8; border-radius: .3rem; overflow-wrap: anywhere; }
+#runner-error { color: #9a3434; font-weight: 650; }
+aside p, footer { font-size: .88rem; }
+.caution { border-top: 1px solid #ced9d5; padding-top: 1rem; }
+:focus-visible { outline: 3px solid #ad5b00; outline-offset: 3px; }
+@media (max-width: 800px) { .layout { display: block; } aside { position: static; } header { display: block; } main { padding: 1rem; } }

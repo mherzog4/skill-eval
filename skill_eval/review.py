@@ -1,0 +1,126 @@
+"""A loopback-only review server with a fixed set of routes."""
+
+import json
+import secrets
+import sqlite3
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from .core import Conflict, Invalid, parse_json, require
+
+ASSETS = Path(__file__).parent / "web"
+SECURITY = {
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+}
+
+
+def display_text(value):
+    return value if isinstance(value, str) else json.dumps(value, indent=2, ensure_ascii=True)
+
+
+def create_server(store, run, port=0):
+    require(type(port) is int and 0 <= port <= 65535, "Use a port from 0 to 65535.")
+    token = secrets.token_urlsafe(32)
+    # Format evidence before browser JSON parsing can round large integers.
+    display = [{"input": display_text(case["input"]), "metadata": display_text(case["metadata"]),
+                "criteria": display_text(case["checks"]),
+                "steps": [display_text(step["content"] if step["kind"] == "assistant" else
+                          {k: v for k, v in step.items() if k not in ("kind", "tool")}) for step in record["result"]["steps"]],
+                "provenance": display_text({"run_id": run["run_id"], "created_at": run["created_at"],
+                    "skill_sha256": run["skill"]["sha256"], "skill_snapshot_sha256": run["skill"]["snapshot_sha256"],
+                    "skill_version": run["skill"]["version"], "case_sha256": record["case_sha256"],
+                    "dataset_sha256": run["dataset_sha256"], "runner": run["runner"],
+                    "run_metadata": run["metadata"], "result_metadata": record["result"]["metadata"]})}
+               for case, record in zip(run["dataset"]["cases"], run["records"], strict=True)]
+
+    class Handler(BaseHTTPRequestHandler):
+        def setup(self):
+            super().setup()
+            self.connection.settimeout(5)
+
+        def log_message(self, format, *args):
+            pass
+
+        def send(self, status, body, content_type="application/json; charset=utf-8"):
+            raw = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=True).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(raw)))
+            for key, value in SECURITY.items():
+                self.send_header(key, value)
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def allowed(self):
+            expected = f"127.0.0.1:{server.server_port}"
+            hosts = self.headers.get_all("Host", [])
+            origins = self.headers.get_all("Origin", [])
+            if hosts != [expected] or (origins and origins != ["http://" + expected]):
+                self.send(403, {"error": "Request origin or host is not allowed."})
+                return False
+            if self.headers.get("Sec-Fetch-Site") == "cross-site":
+                self.send(403, {"error": "Cross-site requests are not allowed."})
+                return False
+            return True
+
+        def do_GET(self):
+            if not self.allowed():
+                return
+            try:
+                if self.path == "/api/run":
+                    self.send(200, {"run": run, "labels": store.labels(run), "token": token, "display": display})
+                    return
+                assets = {"/": ("index.html", "text/html; charset=utf-8"),
+                          "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+                          "/style.css": ("style.css", "text/css; charset=utf-8")}
+                if self.path not in assets:
+                    self.send(404, {"error": "Route not found."})
+                    return
+                name, content_type = assets[self.path]
+                self.send(200, (ASSETS / name).read_bytes(), content_type)
+            except (Invalid, OSError, sqlite3.Error):
+                self.send(500, {"error": "Cannot read local review data."})
+
+        def do_POST(self):
+            if not self.allowed():
+                return
+            if self.path != "/api/label":
+                self.send(404, {"error": "Route not found."})
+                return
+            if (self.headers.get_all("Origin", []) != [f"http://127.0.0.1:{server.server_port}"] or
+                    not secrets.compare_digest(self.headers.get("X-Review-Token", "").encode("utf-8"), token.encode("ascii"))):
+                self.send(403, {"error": "Review token and same-origin header are required."})
+                return
+            try:
+                require(self.headers.get_all("Content-Type", []) == ["application/json"], "Use application/json.")
+                require(not self.headers.get("Transfer-Encoding"), "Chunked requests are not supported.")
+                lengths = self.headers.get_all("Content-Length", [])
+                require(len(lengths) == 1 and lengths[0].isdigit(), "Supply one Content-Length.")
+                length = int(lengths[0])
+                require(0 < length <= 65536, "Request body must be at most 64 KiB.")
+                raw = self.rfile.read(length)
+                require(len(raw) == length, "Incomplete request body.")
+                body = parse_json(raw)
+                require(isinstance(body, dict) and set(body) == {"case_id", "label"}, "Supply case_id and label.")
+                saved = store.label(run, body["case_id"], body["label"])
+                self.send(200, saved)
+            except Conflict as exc:
+                self.send(409, {"error": str(exc)})
+            except (Invalid, ValueError, TypeError, RecursionError):
+                self.send(400, {"error": "Invalid review data. No label was saved."})
+            except (OSError, sqlite3.Error):
+                self.send(500, {"error": "Cannot save the label. Keep your notes and retry."})
+
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    return server
+
+
+def serve(store, run, port):
+    with create_server(store, run, port) as server:
+        print(f"Review {run['run_id']}: http://127.0.0.1:{server.server_port}", flush=True)
+        print("Use Ctrl+C to stop. No command execution is available through HTTP.", flush=True)
+        server.serve_forever()

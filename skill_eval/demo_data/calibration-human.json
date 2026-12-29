@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "criterion": "synthetic-count-accuracy",
+  "labels": [
+    {
+      "case_id": "example-a",
+      "case_sha256": "717cc6fa1b230fd7b311667caba8c7af915f8770c11d46f9f91c8077ebeda67f",
+      "split": "train",
+      "verdict": "pass"
+    },
+    {
+      "case_id": "example-b",
+      "case_sha256": "1c9d2d9b2ac89403a81df69cecafb1806f41d1d3fcb286f3c65fca465bdc5b1e",
+      "split": "train",
+      "verdict": "fail"
+    },
+    {
+      "case_id": "example-c",
+      "case_sha256": "15b6bbcb72abd13057c71eb0a66783baf6e2a458dc3d7cc53ff1a32fe595923f",
+      "split": "dev",
+      "verdict": "pass"
+    },
+    {
+      "case_id": "example-d",
+      "case_sha256": "7c0d61fa5acde1d3016debea590b9846844abca791c3e8f534e74a77aa74b971",
+      "split": "dev",
+      "verdict": "fail"
+    },
+    {
+      "case_id": "example-e",
+      "case_sha256": "ea077e0f34a36423b853e1af85b0dce609fc009be008533d227e0ae8ca5ae5cc",
+      "split": "test",
+      "verdict": "pass"
+    },
+    {
+      "case_id": "example-f",
+      "case_sha256": "8d8eee72d2cc29790d9602c298d6f23604ff4e2174fe19d8c5f7418778d2ae38",
+      "split": "test",
+      "verdict": "fail"
+    }
+  ]
+}

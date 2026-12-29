@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "skill-eval"
+version = "0.1.0"
+description = "Local evaluation of observed agent skill behavior"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+skill-eval = "skill_eval.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["skill_eval*"]
+
+[tool.setuptools.package-data]
+skill_eval = ["web/*.html", "web/*.css", "web/*.js", "demo_data/*.json", "demo_data/*.md"]

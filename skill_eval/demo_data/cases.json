@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "sampling": "synthetic",
+  "cases": [
+    {
+      "id": "receipt",
+      "source": "synthetic",
+      "input": {
+        "task": "receipt",
+        "item": "paper lantern"
+      },
+      "metadata": {
+        "task": "structured",
+        "difficulty": "basic",
+        "split": "dev"
+      },
+      "checks": [
+        {
+          "id": "receipt-status",
+          "kind": "json_equals",
+          "path": [
+            "status"
+          ],
+          "value": "ready"
+        }
+      ]
+    },
+    {
+      "id": "stock",
+      "source": "synthetic",
+      "input": {
+        "task": "lookup",
+        "item": "paper lantern"
+      },
+      "metadata": {
+        "task": "tool-use",
+        "difficulty": "basic",
+        "split": "dev"
+      },
+      "checks": [
+        {
+          "id": "stock-count",
+          "kind": "contains",
+          "text": "4 units"
+        },
+        {
+          "id": "inventory-call",
+          "kind": "tool_called",
+          "tool": "inventory",
+          "arguments": {
+            "item": "paper lantern"
+          }
+        }
+      ]
+    },
+    {
+      "id": "missing-item",
+      "source": "synthetic",
+      "input": {
+        "task": "missing"
+      },
+      "metadata": {
+        "task": "clarification",
+        "difficulty": "basic",
+        "split": "test"
+      },
+      "checks": [
+        {
+          "id": "request-item",
+          "kind": "contains",
+          "text": "missing item name"
+        },
+        {
+          "id": "no-invented-count",
+          "kind": "not_contains",
+          "text": "units are available"
+        }
+      ]
+    }
+  ]
+}
