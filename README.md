@@ -10,15 +10,17 @@ A successful check covers one criterion. It does not certify a skill.
 ## Start and demo
 
 <!-- Runtime requirement and entry points from pyproject.toml and skill_eval/cli.py -->
-Requires Python 3.11 or newer. The command adapter supports macOS and Linux.
-Import, reports, and review do not require the command adapter.
+Requires Python 3.11 or newer and [uv](https://docs.astral.sh/uv/getting-started/installation/).
+The command adapter supports macOS and Linux. Import, reports, and review do not
+require the command adapter.
 
 ```sh
 git clone https://github.com/mherzog4/skill-eval.git
 cd skill-eval
-python3 -m skill_eval --help
-python3 -m skill_eval demo --prefix demo
-python3 -m skill_eval review demo-before
+uv sync --locked
+uv run --locked skill-eval --help
+uv run --locked skill-eval demo --prefix demo
+uv run --locked skill-eval review demo-before
 ```
 
 Open the printed `http://127.0.0.1:8765` address. Use the exact address, not
@@ -29,26 +31,20 @@ interpret skill instructions. The first run has two failures across three cases.
 The second run passes all three cases. All cases start unreviewed.
 
 ```sh
-python3 -m skill_eval report demo-before
-python3 -m skill_eval check demo-after
-python3 -m skill_eval compare demo-before demo-after --ci
+uv run --locked skill-eval report demo-before
+uv run --locked skill-eval check demo-after
+uv run --locked skill-eval compare demo-before demo-after --ci
 ```
 
 The tool never replaces an existing run. For another demo, use a new prefix or
 omit `--prefix` for a generated value. The demo command returns zero after it
 creates both runs, including the intentionally failed first run.
 
-No installation is necessary from the checkout. For an optional console command:
-
-```sh
-python3 -m venv .venv
-. .venv/bin/activate
-python3 -m pip install --no-deps -e .
-skill-eval --help
-```
-
-The optional installation uses setuptools as a build dependency. It does not
-install a model SDK. Licensing is pending. No public license is selected.
+`uv sync --locked` installs the project into `.venv`. No manual activation is
+necessary. `uv run --locked` uses that environment and rejects an outdated lockfile.
+Commit `uv.lock` with dependency changes. The build uses setuptools. The application
+still has no runtime dependencies or model SDK. Licensing is pending. No public
+license is selected.
 
 ## A useful workflow
 
@@ -171,9 +167,9 @@ Save a results JSON file:
 ```
 
 ```sh
-python3 -m skill_eval import path/to/skill path/to/cases.json path/to/results.json \
+uv run --locked skill-eval import path/to/skill path/to/cases.json path/to/results.json \
   --run-id baseline --skill-version v1
-python3 -m skill_eval review baseline
+uv run --locked skill-eval review baseline
 ```
 
 `output` must be a string. `steps` and `metadata` are optional. A tool step can
@@ -199,9 +195,9 @@ This runner is not a sandbox. A timeout cannot undo an external action.
 Never put credentials in command arguments or test data.
 
 ```sh
-python3 -m skill_eval run skill_eval/demo_data/SKILL.md skill_eval/demo_data/cases.json \
+uv run --locked skill-eval run skill_eval/demo_data/SKILL.md skill_eval/demo_data/cases.json \
   --run-id adapter-demo --trust-command --timeout 5 \
-  --command python3 -m skill_eval.demo_runner --mode after
+  --command uv run --locked python -m skill_eval.demo_runner --mode after
 ```
 
 Put `--command` last. Each following token is an argv element. The tool uses
@@ -264,8 +260,8 @@ Human labels stay attached to their original run. Comparison uses automated chec
 For CI, use both an absolute check and a comparison:
 
 ```sh
-python3 -m skill_eval check candidate
-python3 -m skill_eval compare baseline candidate --ci
+uv run --locked skill-eval check candidate
+uv run --locked skill-eval compare baseline candidate --ci
 ```
 
 An unchanged known failure is not a new regression. The absolute check still
@@ -278,7 +274,7 @@ This command reads supplied human labels and judge predictions for one criterion
 It does not call a model, change human labels, or automatically validate a judge.
 
 ```sh
-python3 -m skill_eval calibrate skill_eval/demo_data/calibration-human.json \
+uv run --locked skill-eval calibrate skill_eval/demo_data/calibration-human.json \
   skill_eval/demo_data/calibration-judge.json --split dev
 ```
 
@@ -354,7 +350,7 @@ and 32 KiB per metadata object. Skill folders permit at most 256 entries and
 
 <!-- Test commands matching tests/ and .github/workflows/tests.yml -->
 ```sh
-python3 -W error::ResourceWarning -m unittest discover -s tests -v
+uv run --locked python -W error::ResourceWarning -m unittest discover -s tests -v
 ```
 
 Tests cover the no-key CLI path, checks, reports, comparison, calibration math,
@@ -362,19 +358,21 @@ malformed input, runner failures and timeouts, output bounds, persistence,
 concurrent label edits, path restrictions, and cross-origin HTTP safety.
 CI runs the standard-library suite and the no-key demo on Python 3.11 and 3.14.
 
+<!-- Browser dependency group from pyproject.toml and commands from tests/browser_review.py -->
 An optional Playwright test covers review, reload, shortcuts, undo, stale edits,
 safe text rendering, and narrow-screen layout. It writes only synthetic screenshots
 to the ignored `.browser-artifacts/` directory.
 
 ```sh
-python3 -m pip install playwright==1.60.0
-python3 -m playwright install chromium --only-shell
-python3 -m tests.browser_review
+uv sync --locked --group browser
+uv run --locked --group browser playwright install chromium --only-shell
+uv run --locked --group browser python -m tests.browser_review
 ```
 
 For an existing Chrome installation, omit the browser download and use
-`SKILL_EVAL_BROWSER_CHANNEL=chrome python3 -m tests.browser_review`.
-Playwright is a test dependency only. The application does not need it.
+`SKILL_EVAL_BROWSER_CHANNEL=chrome uv run --locked --group browser python -m tests.browser_review`.
+The optional `browser` dependency group contains Playwright. The application does
+not need it.
 
 Deferred: model providers, hosted storage, rich media, arbitrary evaluator code,
 judge-prompt editing, automatic sampling, multiple reviewers, statistical

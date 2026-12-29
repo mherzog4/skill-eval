@@ -3,6 +3,7 @@
 !/.gitignore
 !/README.md
 !/pyproject.toml
+!/uv.lock
 !/skill_eval/
 !/skill_eval/**
 !/tests/

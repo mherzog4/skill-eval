@@ -1,4 +1,4 @@
-"""Optional browser test. Run: python -m tests.browser_review"""
+"""Optional browser test: uv run --locked --group browser python -m tests.browser_review."""
 
 import os
 import tempfile
