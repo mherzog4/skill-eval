@@ -13,20 +13,19 @@ from .core import Invalid, canonical, metadata, parse_json, require, result
 MAX_OUTPUT = 256 * 1024
 
 
-def run_command(argv, envelope, timeout):
+def run_process(argv, payload, timeout):
     require(os.name == "posix", "The command runner requires macOS or Linux. Import works on other platforms.")
     require(isinstance(argv, list) and argv and all(isinstance(arg, str) and arg and "\0" not in arg for arg in argv), "Supply an explicit nonempty command argv.")
-    require(0 < timeout <= 300, "Timeout must be more than 0 and at most 300 seconds.")
-    case_id = envelope["case"]["id"]
+    require(0 < timeout <= 3600, "Process timeout must be more than 0 and at most 3600 seconds.")
+    require(isinstance(payload, bytes) and len(payload) <= 4 * 1024 * 1024, "Process stdin exceeds 4 MiB.")
     started_at = time.monotonic()
-    payload = (canonical(envelope) + "\n").encode()
     chunks = {"stdout": bytearray(), "stderr": bytearray()}
     failure = None
     try:
         process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    shell=False, start_new_session=True)
     except (OSError, ValueError):
-        return result({"case_id": case_id, "status": "error", "error": "Cannot start the command."})
+        return {"stdout": b"", "stderr": b"", "duration_ms": 0, "error": "Cannot start the command."}
     assert process.stdin is not None and process.stdout is not None and process.stderr is not None
     try:
         with selectors.DefaultSelector() as selector:
@@ -71,21 +70,30 @@ def run_command(argv, envelope, timeout):
         for stream in (process.stdin, process.stdout, process.stderr):
             stream.close()
     elapsed_ms = round((time.monotonic() - started_at) * 1000)
-    stderr = chunks["stderr"][:4096].decode("utf-8", errors="replace")
     if not failure and process.returncode != 0:
         failure = f"Command exited with status {process.returncode}."
+    return {"stdout": bytes(chunks["stdout"]), "stderr": bytes(chunks["stderr"]),
+            "duration_ms": elapsed_ms, "error": failure}
+
+
+def run_command(argv, envelope, timeout):
+    require(0 < timeout <= 300, "Timeout must be more than 0 and at most 300 seconds.")
+    case_id = envelope["case"]["id"]
+    completed = run_process(argv, (canonical(envelope) + "\n").encode(), timeout)
+    failure = completed["error"]
     row = None
     if not failure:
         try:
-            row = result(parse_json(bytes(chunks["stdout"])))
+            row = result(parse_json(completed["stdout"]))
             require(row["case_id"] == case_id, "Adapter returned the wrong case ID.")
         except Invalid:
             failure = "Command returned an invalid result."
     if failure:
         row = result({"case_id": case_id, "status": "error", "error": failure})
     assert row is not None
-    diagnostics = {"adapter_duration_ms": elapsed_ms, "adapter_stderr": stderr,
-                   "adapter_stderr_truncated": len(chunks["stderr"]) > 4096}
+    diagnostics = {"adapter_duration_ms": completed["duration_ms"],
+                   "adapter_stderr": completed["stderr"][:4096].decode("utf-8", errors="replace"),
+                   "adapter_stderr_truncated": len(completed["stderr"]) > 4096}
     try:
         row["metadata"] = metadata({**row["metadata"], **diagnostics})
     except Invalid:

@@ -1,0 +1,1 @@
+{"schema_version":1,"sampling":"synthetic","tasks":[{"id":"format-item","path":"tasks/format-item","source":"synthetic","metadata":{"task":"formatting"},"reward":"reward","artifact":"answer.txt"}]}

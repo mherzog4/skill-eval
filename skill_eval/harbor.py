@@ -1,0 +1,441 @@
+"""Skill comparisons on Harbor's local Docker backend. No Harbor SDK dependency."""
+
+import hashlib
+import math
+import shutil
+import sys
+import tomllib
+import uuid
+from datetime import datetime
+from itertools import islice
+from pathlib import Path, PurePosixPath
+
+from .core import (
+    MAX_TEXT,
+    Invalid,
+    artifact_json,
+    build_run,
+    compare,
+    dataset,
+    fingerprint,
+    identifier,
+    metadata,
+    now,
+    read_json,
+    require,
+    result,
+    shape,
+    skill_snapshot,
+    summarize,
+    text,
+    validate_provenance,
+    validate_skill,
+    versioned,
+)
+from .runner import run_process
+
+HARBOR_VERSION = "0.18.0"
+HARBOR_ARGV = ["uv", "tool", "run", "--python", "3.13", "--from", f"harbor=={HARBOR_VERSION}", "harbor"]
+FIXTURE = Path(__file__).parent / "harbor_data"
+WARNING = ("The baseline has no job-injected skill. Keep task images free of bundled or native skills. "
+           "One trial per task is a diagnostic comparison, not a causal or production estimate.")
+
+
+def relative(value):
+    text(value, "relative path", 1000)
+    require(bool(value) and not any(c in value for c in ("\\", ":", "\0")) and
+            not value.startswith("/") and all(part not in ("", ".", "..") for part in value.split("/")),
+            "Use a relative path without empty, dot, or parent components.")
+    return PurePosixPath(value)
+
+
+def local_file(root, name):
+    path = Path(root)
+    require(not path.is_symlink(), "Symlinks are not supported in benchmark data.")
+    for part in relative(name).parts:
+        path /= part
+        require(not path.is_symlink(), "Symlinks are not supported in benchmark data.")
+    return path
+
+
+def read_text(root, name, limit=MAX_TEXT):
+    path = local_file(root, name)
+    require(path.is_file(), "Expected a regular benchmark file.")
+    with path.open("rb") as stream:
+        raw = stream.read(limit + 1)
+    require(len(raw) <= limit, "Benchmark text exceeds its size limit.")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeError as exc:
+        raise Invalid("Benchmark text must use UTF-8.") from exc
+
+
+def tree(folder):
+    folder = Path(folder)
+    require(folder.is_dir() and not folder.is_symlink(), "Supply a regular benchmark directory.")
+    files = list(islice(folder.rglob("*"), 257))
+    require(len(files) <= 256, "Benchmark directory exceeds 256 entries.")
+    blobs, size = {}, 0
+    for file in sorted(files):
+        require(not file.is_symlink(), "Benchmark symlinks are not supported.")
+        if file.is_dir():
+            continue
+        require(file.is_file(), "Benchmark entries must be regular files.")
+        name = file.relative_to(folder).as_posix()
+        relative(name)
+        with file.open("rb") as stream:
+            raw = stream.read(2 * 1024 * 1024 + 1)
+        size += len(raw)
+        require(size <= 2 * 1024 * 1024, "Each task or skill folder is limited to 2 MiB.")
+        blobs[name] = (raw, 0o755 if file.stat().st_mode & 0o111 else 0o644)
+    return blobs
+
+
+def executables(blobs):
+    return sorted(name for name, (_raw, mode) in blobs.items() if mode & 0o111)
+
+
+def copy_blobs(blobs, destination):
+    destination.mkdir(parents=True, exist_ok=False, mode=0o700)
+    for name, (raw, mode) in blobs.items():
+        file = destination / relative(name)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        with file.open("xb") as stream:
+            stream.write(raw)
+        file.chmod(mode)
+
+
+def write_new(path, value):
+    raw = artifact_json(value)
+    with path.open("xb") as stream:
+        stream.write(raw)
+
+
+def experiment_dir(store, experiment_id):
+    root = store.root / "experiments"
+    require(not root.is_symlink(), "Experiments directory cannot be a symlink.")
+    root.mkdir(exist_ok=True, mode=0o700)
+    path = root / identifier(experiment_id)
+    require(not path.is_symlink(), "Experiment directory cannot be a symlink.")
+    return path
+
+
+def command(store, plan, condition):
+    root = experiment_dir(store, plan["experiment_id"])
+    argv = [*HARBOR_ARGV, "run", "--path", str(root / "tasks"), "--agent=" + plan["agent"],
+            "--env=docker", "--n-concurrent=" + str(plan["concurrency"]), "--n-attempts=1", "--max-retries=0",
+            "--jobs-dir", str(root / "jobs"), "--job-name=" + condition["name"], "--quiet"]
+    if plan["model"] is not None:
+        argv.append("--model=" + plan["model"])
+    if condition["skill"] is not None:
+        argv.extend(["--skill", str(root / "skills" / condition["name"] / condition["skill_dir"])])
+    return argv
+
+
+def prepare(store, suite, experiment_id, variants, agent, model, concurrency=1, timeout=600):
+    identifier(agent)
+    require(type(concurrency) is int and 1 <= concurrency <= 8, "Use 1–8 concurrent Harbor trials.")
+    require(math.isfinite(timeout) and 0 < timeout <= 3600, "Use a job timeout of more than 0 and at most 3600 seconds.")
+    if model is not None:
+        require(bool(text(model, "model version", 200)) and "\0" not in model, "Supply a model version without credentials.")
+    require(agent in ("oracle", "nop") or model is not None, "Supply --model for a model-backed agent.")
+    require(isinstance(variants, list) and 1 <= len(variants) <= 8, "Supply 1–8 named skill variants.")
+    sources = {}
+    for variant in variants:
+        name, separator, path = variant.partition("=")
+        identifier(name)
+        require(separator and path and name != "baseline" and name not in sources, "Use unique NAME=PATH variants. baseline is reserved.")
+        source = Path(path)
+        require(not source.is_symlink(), "Skill symlinks are not supported.")
+        folder = source if source.is_dir() else source.parent
+        identifier(folder.name)
+        if source.is_dir():
+            blobs = tree(source)
+        else:
+            require(source.name == "SKILL.md", "Supply a skill folder or SKILL.md.")
+            raw = read_text(folder, "SKILL.md", 2 * 1024 * 1024).encode()
+            blobs = {"SKILL.md": (raw, 0o755 if source.stat().st_mode & 0o111 else 0o644)}
+        require("SKILL.md" in blobs, "Variant needs a SKILL.md file.")
+        sources[name] = (folder.name, blobs)
+    suite = Path(suite)
+    require(suite.is_dir() and not suite.is_symlink(), "Supply a benchmark directory.")
+    manifest = read_json(local_file(suite, "benchmark.json"))
+    versioned(manifest, ("sampling", "tasks"))
+    require(isinstance(manifest["tasks"], list) and 0 < len(manifest["tasks"]) <= 100, "Supply 1–100 Harbor tasks.")
+    cases, task_blobs, artifacts = [], {}, {}
+    for task in manifest["tasks"]:
+        shape(task, ("id", "path", "source", "reward", "artifact"), ("metadata",))
+        case_id = identifier(task["id"])
+        require(case_id not in task_blobs, "Duplicate benchmark task ID.")
+        blobs = tree(local_file(suite, task["path"]))
+        require("instruction.md" in blobs and "task.toml" in blobs, "Each task needs instruction.md and task.toml.")
+        require([name for name in blobs if PurePosixPath(name).name == "task.toml"] == ["task.toml"], "Nested Harbor tasks are not supported.")
+        try:
+            config = tomllib.loads(blobs["task.toml"][0].decode("utf-8"))
+            instruction = blobs["instruction.md"][0].decode("utf-8")
+        except (UnicodeError, tomllib.TOMLDecodeError) as exc:
+            raise Invalid("Invalid task text or TOML.") from exc
+        require(not config.get("steps"), "Multi-step Harbor tasks are not supported in this bridge yet.")
+        environment = config.get("environment", {})
+        require(isinstance(environment, dict), "Task environment must be a TOML table.")
+        require(not environment.get("skills_dir"), "Remove bundled task skills for a no-injected-skill comparison.")
+        relative(task["artifact"])
+        hashes = {name: hashlib.sha256(raw).hexdigest() for name, (raw, _mode) in blobs.items()}
+        cases.append({"id": case_id, "input": {"instruction": instruction, "task_files_sha256": hashes,
+                                             "task_executable_files": executables(blobs), "artifact": task["artifact"]},
+                      "source": task["source"], "metadata": metadata(task.get("metadata", {})),
+                      "checks": [{"id": "task-verifier", "kind": "harbor_reward", "reward": task["reward"]}]})
+        task_blobs[case_id] = blobs
+        artifacts[case_id] = task["artifact"]
+    data = dataset({"schema_version": 1, "sampling": manifest["sampling"], "cases": cases})
+    root = experiment_dir(store, experiment_id)
+    names = ["baseline", *sources]
+    for name in names:
+        run_id = identifier(experiment_id + "-" + name)
+        require(not (store.runs / run_id).exists(), "An experiment run ID already exists.")
+    try:
+        root.mkdir(mode=0o700)
+    except FileExistsError as exc:
+        raise Invalid("Experiment ID already exists. Choose a new ID.") from exc
+    for case_id, blobs in task_blobs.items():
+        copy_blobs(blobs, root / "tasks" / case_id)
+    conditions = [{"name": "baseline", "run_id": experiment_id + "-baseline", "skill": None,
+                   "skill_dir": None, "skill_executable_files": []}]
+    for name, (folder_name, blobs) in sources.items():
+        target = root / "skills" / name / folder_name
+        copy_blobs(blobs, target)
+        conditions.append({"name": name, "run_id": experiment_id + "-" + name,
+                           "skill": skill_snapshot(target), "skill_dir": folder_name,
+                           "skill_executable_files": executables(blobs)})
+    for condition in conditions:
+        metadata({"experiment_id": experiment_id, "condition": condition["name"],
+                  "skill_executable_files": condition["skill_executable_files"], "warning": WARNING})
+        store.reserve(condition["run_id"])
+    plan = {"schema_version": 1, "experiment_id": experiment_id, "created_at": now(), "harbor_version": HARBOR_VERSION,
+            "agent": agent, "model": model, "concurrency": concurrency, "job_timeout": timeout,
+            "dataset": data, "dataset_sha256": fingerprint(data), "artifacts": artifacts, "conditions": conditions}
+    write_new(root / "experiment.json", plan)
+    return plan
+
+
+def load_plan(store, experiment_id):
+    root = experiment_dir(store, experiment_id)
+    plan = read_json(local_file(root, "experiment.json"))
+    versioned(plan, ("experiment_id", "created_at", "harbor_version", "agent", "model", "concurrency", "job_timeout",
+                    "dataset", "dataset_sha256", "artifacts", "conditions"))
+    require(plan["experiment_id"] == experiment_id and plan["harbor_version"] == HARBOR_VERSION, "Experiment ID or Harbor version mismatch.")
+    data = dataset(plan["dataset"])
+    require(fingerprint(data) == plan["dataset_sha256"], "Experiment dataset fingerprint mismatch.")
+    require(isinstance(plan["artifacts"], dict) and set(plan["artifacts"]) == {c["id"] for c in data["cases"]}, "Artifact map does not match the cases.")
+    for case in data["cases"]:
+        shape(case["input"], ("instruction", "task_files_sha256", "task_executable_files", "artifact"))
+        text(case["input"]["instruction"], "task instruction")
+        require(isinstance(case["input"]["task_files_sha256"], dict), "Invalid task file manifest.")
+        artifact = plan["artifacts"][case["id"]]
+        relative(artifact)
+        require(artifact == case["input"]["artifact"], "Artifact selection does not match the case fingerprint.")
+        require(len(case["checks"]) == 1 and case["checks"][0]["kind"] == "harbor_reward", "Expected one Harbor verifier criterion per task.")
+    require(type(plan["concurrency"]) is int and 1 <= plan["concurrency"] <= 8, "Invalid experiment concurrency.")
+    timeout = plan["job_timeout"]
+    require(type(timeout) in (int, float) and math.isfinite(timeout) and 0 < timeout <= 3600, "Invalid experiment timeout.")
+    require(isinstance(plan["conditions"], list) and 2 <= len(plan["conditions"]) <= 9, "Invalid experiment conditions.")
+    names = set()
+    for condition in plan["conditions"]:
+        shape(condition, ("name", "run_id", "skill", "skill_dir", "skill_executable_files"))
+        name = identifier(condition["name"])
+        require(name not in names and condition["run_id"] == identifier(experiment_id + "-" + name), "Duplicate condition or invalid run ID.")
+        names.add(name)
+        require(isinstance(condition["skill_executable_files"], list), "Invalid skill executable manifest.")
+        if condition["skill"] is not None:
+            identifier(condition["skill_dir"])
+            validate_skill(condition["skill"])
+        else:
+            require(name == "baseline" and condition["skill_dir"] is None and not condition["skill_executable_files"], "Only the baseline can omit a skill.")
+        validate_provenance(build_run(condition["run_id"], condition["skill"], data, {}, runner_info(plan, condition), {}))
+    require(plan["conditions"][0]["name"] == "baseline", "The first condition must be the baseline.")
+    return plan
+
+
+def runner_info(plan, condition):
+    return {"kind": "harbor", "version": HARBOR_VERSION, "experiment_id": plan["experiment_id"],
+            "condition": condition["name"], "agent": plan["agent"], "model": plan["model"]}
+
+
+def verify_snapshots(store, plan):
+    root = experiment_dir(store, plan["experiment_id"])
+    entries = list(islice(local_file(root, "tasks").iterdir(), 102))
+    require({entry.name for entry in entries} == {case["id"] for case in plan["dataset"]["cases"]}
+            and all(entry.is_dir() and not entry.is_symlink() for entry in entries),
+            "The task snapshot root must contain only the declared task directories.")
+    for case in plan["dataset"]["cases"]:
+        blobs = tree(local_file(root, "tasks/" + case["id"]))
+        hashes = {name: hashlib.sha256(raw).hexdigest() for name, (raw, _mode) in blobs.items()}
+        require(hashes == case["input"]["task_files_sha256"] and executables(blobs) == case["input"]["task_executable_files"],
+                "A task snapshot changed. Refuse to compare changed inputs.")
+        require(blobs.get("instruction.md", (b"", 0))[0].decode("utf-8") == case["input"]["instruction"], "Task instruction does not match its snapshot.")
+    for condition in plan["conditions"]:
+        if condition["skill"] is not None:
+            path = local_file(root, "skills/" + condition["name"] + "/" + condition["skill_dir"])
+            require(skill_snapshot(path) == condition["skill"] and executables(tree(path)) == condition["skill_executable_files"],
+                    "A skill snapshot changed. Use a new experiment.")
+
+
+def trial_result(store, plan, condition, trial, case):
+    native = read_json(local_file(trial, "result.json"))
+    require(isinstance(native, dict) and native.get("task_name") == case["id"] and native.get("trial_name") == trial.name, "Harbor trial identity mismatch.")
+    require(isinstance(native.get("finished_at"), str), "Harbor trial did not finish.")
+    text(native["finished_at"], "Harbor completion time", 100)
+    if native.get("started_at") is not None:
+        text(native["started_at"], "Harbor start time", 100)
+    try:
+        datetime.fromisoformat(native["finished_at"])
+    except ValueError as exc:
+        raise Invalid("Invalid Harbor completion time.") from exc
+    config = native.get("config", {})
+    expected = experiment_dir(store, plan["experiment_id"]) / "tasks" / case["id"]
+    require(isinstance(config, dict) and isinstance(config.get("task"), dict) and
+            config["task"].get("path") == str(expected), "Harbor trial task does not match its snapshot.")
+    agent = config.get("agent", {})
+    require(isinstance(agent, dict) and agent.get("name") == plan["agent"] and agent.get("model_name") == plan["model"], "Harbor trial agent/model mismatch.")
+    expected_skills = [] if condition["skill"] is None else [str(experiment_dir(store, plan["experiment_id"]) / "skills" / condition["name"] / condition["skill_dir"])]
+    require(agent.get("skills", []) == expected_skills, "Harbor trial skills do not match the condition.")
+    require("exception_info" in native and native["exception_info"] is None and native.get("reward_valid", True) is True, "Harbor reported an errored or invalid trial.")
+    if local_file(trial, "agent/exit-code.txt").exists():
+        require(read_text(trial, "agent/exit-code.txt", 100).strip() == "0", "Harbor agent exited unsuccessfully.")
+    verifier = native.get("verifier_result")
+    if not isinstance(verifier, dict) or not isinstance(verifier.get("rewards"), dict):
+        raise Invalid("Harbor verifier did not return rewards.")
+    key = case["checks"][0]["reward"]
+    reward = verifier["rewards"].get(key)
+    require(type(reward) in (int, float) and math.isfinite(reward) and reward in (0, 1), "Expected the configured binary verifier reward.")
+    output = read_text(trial, "artifacts/" + plan["artifacts"][case["id"]])
+    info = native.get("agent_info")
+    if info is None:
+        info = {}
+    require(isinstance(info, dict), "Invalid Harbor agent information.")
+    agent_info = {key: text(info[key], "agent " + key, 200) for key in ("name", "version") if key in info}
+    model_info = info.get("model_info")
+    if model_info is not None:
+        require(isinstance(model_info, dict), "Invalid Harbor model information.")
+        agent_info["model_info"] = {key: text(model_info[key], "model " + key, 200)
+                                     for key in ("name", "provider") if model_info.get(key) is not None}
+    return result({"case_id": case["id"], "status": "ok", "output": output, "steps": [],
+                   "metadata": {"harbor": {"trial_name": trial.name, "trial_result_sha256": fingerprint(native),
+                                             "rewards": {key: reward}, "agent_info": agent_info,
+                                             "started_at": native.get("started_at"), "finished_at": native["finished_at"]}}})
+
+
+def condition_run(store, plan, condition, failure=None):
+    root = experiment_dir(store, plan["experiment_id"])
+    rows = {}
+    if failure is None:
+        job = local_file(root, "jobs/" + condition["name"])
+        trials = list(islice(job.iterdir(), 202)) if job.is_dir() else []
+        require(len(trials) <= 201, "Too many Harbor trial entries.")
+        cases = {case["id"]: case for case in plan["dataset"]["cases"]}
+        for trial in trials:
+            require(not trial.is_symlink(), "Harbor result symlinks are not supported.")
+            if not trial.is_dir():
+                continue
+            native = read_json(local_file(trial, "result.json"))
+            require(isinstance(native, dict) and native.get("task_name") in cases, "Unknown Harbor trial task.")
+            case_id = native["task_name"]
+            require(case_id not in rows, "Multiple trials for one task are not supported. Use one attempt.")
+            try:
+                rows[case_id] = trial_result(store, plan, condition, trial, cases[case_id])
+            except (Invalid, OSError):
+                rows[case_id] = result({"case_id": case_id, "status": "error", "error": "Harbor trial, reward, provenance, or declared artifact is invalid. Inspect the local Harbor job."})
+    else:
+        rows = {case["id"]: result({"case_id": case["id"], "status": "error", "error": failure}) for case in plan["dataset"]["cases"]}
+    run = build_run(condition["run_id"], condition["skill"], plan["dataset"], rows, runner_info(plan, condition),
+                    {"experiment_id": plan["experiment_id"], "condition": condition["name"],
+                     "skill_executable_files": condition["skill_executable_files"], "warning": WARNING})
+    return run
+
+
+def import_experiment(store, experiment_id):
+    plan = load_plan(store, experiment_id)
+    verify_snapshots(store, plan)
+    for condition in plan["conditions"]:
+        path = local_file(store.runs / condition["run_id"], "run.json")
+        require(not path.exists(), "Experiment already has imported runs. Use a new experiment ID.")
+    runs = [condition_run(store, plan, condition) for condition in plan["conditions"]]
+    for run in runs:
+        artifact_json(run)
+    for run in runs:
+        store.save(run)
+    return runs
+
+
+def execute(store, plan):
+    verify_snapshots(store, plan)
+    runs, failure = [], None
+    root = experiment_dir(store, plan["experiment_id"])
+    for condition in plan["conditions"]:
+        require(not local_file(store.runs / condition["run_id"], "run.json").exists(), "Experiment already has imported runs.")
+    for condition in plan["conditions"]:
+        if failure is None:
+            completed = run_process(command(store, plan, condition), b"", plan["job_timeout"])
+            write_new(root / (condition["name"] + "-command.json"),
+                      {"error": completed["error"], "duration_ms": completed["duration_ms"],
+                       "stdout": completed["stdout"].decode("utf-8", errors="replace"),
+                       "stderr": completed["stderr"].decode("utf-8", errors="replace")})
+            failure = completed["error"]
+        verify_snapshots(store, plan)
+        run = condition_run(store, plan, condition, failure)
+        store.save(run)
+        runs.append(run)
+        if any(record["result"]["status"] == "error" for record in run["records"]):
+            failure = "No job executed after an earlier condition error. Inspect the local Harbor job."
+    return runs
+
+
+def experiment_report(store, runs):
+    return {"experiment_id": runs[0]["runner"]["experiment_id"],
+            "runs": [summarize(run, store.labels(run)) for run in runs],
+            "comparisons": [compare(runs[0], run) for run in runs[1:]], "warning": WARNING}
+
+
+def configure(commands):
+    harbor = commands.add_parser("harbor", help="Run skill comparisons on Harbor's local Docker backend.")
+    actions = harbor.add_subparsers(dest="harbor_action", required=True)
+    command_parser = actions.add_parser("init", help="Copy a synthetic, no-key Harbor task and demo skill.")
+    command_parser.add_argument("directory")
+    command_parser = actions.add_parser("import", help="Import a prepared experiment without execution.")
+    command_parser.add_argument("experiment_id")
+    for action in ("plan", "run"):
+        command_parser = actions.add_parser(action)
+        command_parser.add_argument("suite", help="Directory with benchmark.json and Harbor tasks.")
+        command_parser.add_argument("--name", default=None, help="New experiment ID.")
+        command_parser.add_argument("--variant", action="append", required=True, help="Unique NAME=PATH skill variant. Repeat to compare versions.")
+        command_parser.add_argument("--agent", required=True, help="Harbor agent name, such as codex, claude-code, pi, or oracle.")
+        command_parser.add_argument("--model", help="Pinned model identifier. No credentials in arguments.")
+        command_parser.add_argument("--concurrency", type=int, default=1)
+        command_parser.add_argument("--job-timeout", type=float, default=600)
+        if action == "run":
+            command_parser.add_argument("--trust-harbor", action="store_true", help="Allow trusted task code, Docker, and any selected model costs.")
+
+
+def dispatch(args, store):
+    from .cli import check_exit, emit
+    if args.harbor_action == "init":
+        require(not Path(args.directory).exists() and not Path(args.directory).is_symlink(), "Destination already exists.")
+        shutil.copytree(FIXTURE, args.directory)
+        emit({"created": str(Path(args.directory)), "note": "Synthetic scripted-oracle demo. No model quality claim."})
+        return 0
+    if args.harbor_action == "import":
+        runs = import_experiment(store, args.experiment_id)
+    else:
+        require(args.harbor_action == "plan" or args.trust_harbor, "Harbor execution needs --trust-harbor. Plan and import never execute code.")
+        plan = prepare(store, args.suite, args.name or "study-" + uuid.uuid4().hex[:8], args.variant,
+                       args.agent, args.model, args.concurrency, args.job_timeout)
+        if args.harbor_action == "plan":
+            emit({"experiment_id": plan["experiment_id"], "trials": len(plan["dataset"]["cases"]) * len(plan["conditions"]),
+                  "commands": [command(store, plan, condition) for condition in plan["conditions"]], "warning": WARNING})
+            return 0
+        print("CAUTION: Harbor executes trusted task and verifier code. Model agents can spend money. No cloud sandbox or upload is selected.", file=sys.stderr)
+        runs = execute(store, plan)
+    emit(experiment_report(store, runs))
+    if any(record["evaluation"]["status"] == "error" for run in runs for record in run["records"]):
+        return 1
+    return max(check_exit(run) for run in runs[1:])

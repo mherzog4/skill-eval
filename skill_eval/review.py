@@ -25,14 +25,15 @@ def display_text(value):
 def create_server(store, run, port=0):
     require(type(port) is int and 0 <= port <= 65535, "Use a port from 0 to 65535.")
     token = secrets.token_urlsafe(32)
+    skill = run["skill"] or {}
     # Format evidence before browser JSON parsing can round large integers.
     display = [{"input": display_text(case["input"]), "metadata": display_text(case["metadata"]),
                 "criteria": display_text(case["checks"]),
                 "steps": [display_text(step["content"] if step["kind"] == "assistant" else
                           {k: v for k, v in step.items() if k not in ("kind", "tool")}) for step in record["result"]["steps"]],
                 "provenance": display_text({"run_id": run["run_id"], "created_at": run["created_at"],
-                    "skill_sha256": run["skill"]["sha256"], "skill_snapshot_sha256": run["skill"]["snapshot_sha256"],
-                    "skill_version": run["skill"]["version"], "case_sha256": record["case_sha256"],
+                    "skill_sha256": skill.get("sha256"), "skill_snapshot_sha256": skill.get("snapshot_sha256"),
+                    "skill_version": skill.get("version"), "case_sha256": record["case_sha256"],
                     "dataset_sha256": run["dataset_sha256"], "runner": run["runner"],
                     "run_metadata": run["metadata"], "result_metadata": record["result"]["metadata"]})}
                for case, record in zip(run["dataset"]["cases"], run["records"], strict=True)]

@@ -1,13 +1,16 @@
 # skill-eval
 
-Evaluate what an agent did with a skill. Import visible traces, review failures,
-add precise checks, and compare the next run. All data stays in local files.
+Compare agent task outcomes with and without an injected skill. Use
+[Harbor](https://www.harborframework.com/) for agents and Docker sandboxes.
+Use `skill-eval` for skill variants, matched comparisons, and human review.
+You can also import visible results from any agent.
 
-This first version uses Python and its standard library. It has no accounts,
-telemetry, model integration, API-key requirement, or runtime dependencies.
-A successful check covers one criterion. It does not certify a skill.
+The core application uses Python and its standard library. It has no accounts,
+telemetry, or runtime dependencies. Harbor runs in a separate, optional uv tool
+environment. The bundled demos need no API key. A successful check covers one
+criterion. It does not certify a skill.
 
-## Start and demo
+## Start and Docker-free demo
 
 <!-- Runtime requirement and entry points from pyproject.toml and skill_eval/cli.py -->
 Requires Python 3.11 or newer and [uv](https://docs.astral.sh/uv/getting-started/installation/).
@@ -45,6 +48,141 @@ necessary. `uv run --locked` uses that environment and rejects an outdated lockf
 Commit `uv.lock` with dependency changes. The build uses setuptools. The application
 still has no runtime dependencies or model SDK. Licensing is pending. No public
 license is selected.
+
+## Skill benchmarks with Harbor
+
+<!-- Harbor commands, version, and manifest from skill_eval/harbor.py and skill_eval/harbor_data/ -->
+Harbor manages agent setup, skill injection, Docker execution, and task verification.
+This bridge supports **Harbor 0.18.0**, local single-step tasks, one attempt per
+task, and one selected binary verifier criterion per task. It does not replace
+Harbor's task format, agent integrations, or sandbox engine.
+
+### No-key Docker demo
+
+Requires a running local Docker daemon. The tool invokes
+`uv tool run --python 3.13 --from harbor==0.18.0 harbor` only after explicit approval.
+The tool environment uses Python 3.13. The core still supports Python 3.11 or newer.
+The first execution can download that interpreter, Harbor, its dependencies, and a base image.
+
+CAUTION: Trust the complete task, skill, image, and verifier before execution.
+Docker access and Harbor setup can execute host code. A container is not a
+security guarantee for hostile benchmark code. Model-backed agents can spend money.
+
+```sh
+uv run --locked skill-eval harbor init ./benchmark
+uv run --locked skill-eval harbor run ./benchmark --name first-study \
+  --variant candidate=./benchmark/skills/demo-helper \
+  --agent oracle --trust-harbor
+uv run --locked skill-eval review first-study-candidate
+uv run --locked skill-eval compare first-study-baseline first-study-candidate --ci
+```
+
+The oracle is a **scripted synthetic fixture**, not a model. It reads an injected
+formatting instruction and writes an output file. The baseline produces an
+incorrect format. The injected variant produces the required format. This tests
+execution, injection, output collection, and comparison. It does not prove that
+a model benefits from the skill.
+
+The baseline has `skill: null`. Each variant records its own skill snapshot.
+The generated run IDs are `EXPERIMENT-baseline` and `EXPERIMENT-VARIANT`.
+A baseline criterion failure is expected in this demo. `harbor run` returns zero
+when all variants pass and no condition has an execution or evaluator error.
+It returns one for a failed variant or an error in any condition.
+
+### Your skill and tasks
+
+Replace the synthetic task with your own Harbor task directories. Declare them
+in `benchmark.json`:
+
+```json
+{
+  "schema_version": 1,
+  "sampling": "synthetic",
+  "tasks": [
+    {
+      "id": "format-item",
+      "path": "tasks/format-item",
+      "source": "synthetic",
+      "metadata": {"task": "formatting", "difficulty": "basic"},
+      "reward": "reward",
+      "artifact": "answer.txt"
+    }
+  ]
+}
+```
+
+`path` is relative to the benchmark directory. Each task needs Harbor's
+`instruction.md`, `task.toml`, environment, and programmatic verifier. The task
+must declare a UTF-8 text output under Harbor's artifacts. `artifact` names that
+file relative to the trial's `artifacts/` directory. `reward` selects a binary
+key from `verifier_result.rewards`. Metadata and source use the generic case rules.
+
+The bridge copies task and skill files before execution. It preserves executable
+flags and records executable file lists. Ownership, special permission bits, and
+other filesystem metadata are not preserved. It fingerprints task files,
+instructions, executable flags, output selection, checks, and metadata. Source
+edits do not change an existing snapshot. Modified snapshots reject import. Each folder is
+limited to 256 entries and 2 MiB. A benchmark permits 1–100 tasks and 1–8 variants.
+Symlinks, parent paths, nested tasks, multi-step tasks, and declared bundled task
+skills are not supported. Add relevant review context to task metadata.
+
+To inspect the plan without execution:
+
+```sh
+uv run --locked skill-eval harbor plan ./benchmark --name planned-study \
+  --variant candidate=path/to/skill --agent codex --model YOUR_PINNED_MODEL
+```
+
+The command prints explicit argv arrays for the baseline and variants. It creates
+snapshots and reserves run IDs, but it does not start Harbor, Docker, or a model.
+You can execute those arrays with trusted orchestration. Then import the native
+results without execution:
+
+```sh
+uv run --locked skill-eval harbor import planned-study
+```
+
+To execute the comparison directly, use `harbor run` instead of `harbor plan`
+and add `--trust-harbor`. Use `--variant old=PATH --variant new=PATH` to compare
+skill versions against the same baseline. Compare `STUDY-old` and `STUDY-new`
+with the existing `compare` command. Select a built-in Harbor agent with `--agent`.
+Custom import paths and ACP agent identifiers are not supported in this bridge.
+Model-backed agents also require `--model`. No credentials belong in these flags.
+Harbor manages provider authentication. No provider calls occur during plan,
+import, or review.
+
+### Interpretation and limits
+
+The baseline has **no job-injected skill**. Task images and native agent setups
+can contain other instructions. Keep them clean for a useful comparison. The
+bridge rejects an explicit `environment.skills_dir`, but cannot inspect arbitrary
+image contents. One stochastic trial does not establish a causal skill benefit.
+Use representative tasks and independent repeats before stronger conclusions.
+
+Only the configured programmatic binary verifier is supported. A reward of 1
+passes its criterion. A reward of 0 fails it. Missing, Boolean, nonbinary, or
+invalid rewards are errors. Trial exceptions, nonzero agent exit files, mismatched
+provenance, unfinished trials, and absent declared outputs cannot pass. The bridge
+does not calibrate an external verifier or support model-based verifier judgments.
+
+This bridge imports the declared output, verifier outcome, hashes, timing, and
+available agent/model version metadata. It does **not** import agent transcripts,
+reasoning fields, or arbitrary logs. The existing generic import still accepts
+visible assistant and tool events. Full Harbor trajectory review is deferred.
+
+Jobs use local Docker, no automatic upload, no retries, and concurrency 1 by
+default. `--concurrency` accepts 1–8. `--job-timeout` defaults to 600 seconds per
+condition and permits at most 3600 seconds. Combined command output is limited to
+256 KiB. After an error, later conditions do not execute and receive error records.
+Harbor normally deletes its trial containers. A forced process timeout can leave
+containers behind. Inspect only the containers from your job before cleanup.
+
+Snapshots, native jobs, and bounded command logs stay under
+`.skill-eval/experiments/EXPERIMENT/`. Native files can contain private paths,
+credentials, or other sensitive data. They are ignored by Git. Do not publish
+them without inspection. The package version is pinned, but image tags, native
+agent versions, model behavior, and Harbor tool dependencies can still change.
+Pin those inputs in your benchmark environment where necessary.
 
 ## A useful workflow
 
@@ -117,7 +255,7 @@ Synthetic cases and failure-selected cases do not estimate production success.
 Even a representative sample needs a sound collection process and adequate coverage.
 The tool does not verify those conditions.
 
-### Deterministic checks
+### Checks
 
 <!-- Check kinds and status rules from validate_check and evaluate in skill_eval/core.py -->
 | Kind | Required configuration | Pass condition |
@@ -126,6 +264,7 @@ The tool does not verify those conditions.
 | `not_contains` | `id`, `kind`, `text` | Output does not contain that text. |
 | `json_equals` | `id`, `kind`, `path`, `value` | Output parses as JSON, and the value at the path equals the expected JSON value. |
 | `tool_called` | `id`, `kind`, `tool` | A visible call names that tool and has no `error` field. |
+| `harbor_reward` | `id`, `kind`, `reward` | The selected imported Harbor verifier reward is binary 1. |
 
 A `json_equals` path uses string object keys and nonnegative array indices.
 An empty path selects the entire output. JSON equality ignores object key order
@@ -140,7 +279,9 @@ steps for selection, argument, execution, and interpretation failures.
 Each check returns `pass`, `fail`, or `error`. Each case returns `error` if the
 runner or evaluator fails. Otherwise, any failed check makes the case fail.
 A case passes only with at least one check and no failed or errored checks.
-These checks do not need model-judge calibration. Unit tests verify their behavior.
+The built-in text, JSON, and tool assertions do not need model-judge calibration.
+Unit tests verify their behavior. The Harbor check interprets an external binary
+verifier result. It does not validate the verifier itself.
 
 ## Import results from an agent
 
@@ -253,6 +394,8 @@ Human labels stay attached to their original run. Comparison uses automated chec
 | Command | Exit status |
 | --- | --- |
 | `run`, `import`, `check` | `0`: all cases pass. `1`: at least one failure or error. `3`: unchecked cases without failures. |
+| `harbor run`, `harbor import` | `0`: variants pass. `1`: a variant fails or any condition has an error. A valid baseline failure alone does not fail the command. |
+| `harbor plan`, `harbor init` | `0`: preparation completed without execution. |
 | `compare --ci` | `1`: a case or criterion regressed from pass to fail/error. `3`: changed data, no matches, or unchecked matched cases. Otherwise `0`. |
 | `report`, `labels`, `compare` without `--ci`, `calibrate` | `0`: diagnostic command completed. This does not certify quality. |
 | Any command | `2`: invalid input, conflicting edit, or local operation error. `130`: interrupted. |
@@ -356,7 +499,13 @@ uv run --locked python -W error::ResourceWarning -m unittest discover -s tests -
 Tests cover the no-key CLI path, checks, reports, comparison, calibration math,
 malformed input, runner failures and timeouts, output bounds, persistence,
 concurrent label edits, path restrictions, and cross-origin HTTP safety.
-CI runs the standard-library suite and the no-key demo on Python 3.11 and 3.14.
+CI runs the standard-library suite and the Docker-free demo on Python 3.11 and 3.14.
+A separate CI job runs the synthetic Harbor oracle without a model. To run that
+Docker test locally, opt in explicitly:
+
+```sh
+SKILL_EVAL_TRUST_DOCKER=1 uv run --locked python -m tests.harbor_docker
+```
 
 <!-- Browser dependency group from pyproject.toml and commands from tests/browser_review.py -->
 An optional Playwright test covers review, reload, shortcuts, undo, stale edits,
@@ -374,7 +523,7 @@ For an existing Chrome installation, omit the browser download and use
 The optional `browser` dependency group contains Playwright. The application does
 not need it.
 
-Deferred: model providers, hosted storage, rich media, arbitrary evaluator code,
-judge-prompt editing, automatic sampling, multiple reviewers, statistical
-production estimates, encrypted storage, and Windows command execution.
+Deferred: hosted storage, rich media, native trajectory import, multi-step task
+comparisons, automatic sampling, judge-prompt editing, multiple reviewers,
+statistical production estimates, encrypted storage, and Windows command execution.
 The current JSON contract is version 1. There is no migration system yet.

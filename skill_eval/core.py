@@ -56,6 +56,12 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
 
 
+def artifact_json(value):
+    raw = (json.dumps(value, indent=2, ensure_ascii=True, allow_nan=False) + "\n").encode()
+    require(len(raw) <= MAX_FILE, "JSON artifact exceeds 16 MiB. Use fewer cases.")
+    return raw
+
+
 def fingerprint(value):
     return hashlib.sha256(canonical(value).encode()).hexdigest()
 
@@ -85,6 +91,7 @@ def parse_json(raw):
 
 def read_json(path):
     try:
+        require(Path(path).is_file(), "Expected a regular JSON file.")
         with Path(path).open("rb") as stream:
             raw = stream.read(MAX_FILE + 1)
         require(len(raw) <= MAX_FILE, "JSON file exceeds 16 MiB.")
@@ -99,14 +106,7 @@ def metadata(value):
     return value
 
 
-def validate_provenance(run):
-    text(run["created_at"], "run time", 100)
-    try:
-        require(datetime.fromisoformat(run["created_at"]).tzinfo is not None, "Run time needs a timezone.")
-    except ValueError as exc:
-        raise Invalid("Invalid run time.") from exc
-    metadata(run["metadata"])
-    skill = run["skill"]
+def validate_skill(skill):
     shape(skill, ("text", "sha256", "files_sha256", "snapshot_sha256", "version"))
     text(skill["text"], "skill text", 2 * 1024 * 1024)
     if skill["version"] is not None:
@@ -118,8 +118,21 @@ def validate_provenance(run):
         require(isinstance(name, str) and not name.startswith("/") and all(part not in ("", ".", "..") for part in name.split("/")), "Invalid skill manifest path.")
         require(isinstance(digest, str) and re.fullmatch(r"[a-f0-9]{64}", digest), "Invalid skill file hash.")
     require(manifest.get("SKILL.md") == skill["sha256"] and fingerprint(manifest) == skill["snapshot_sha256"], "Skill manifest hash mismatch.")
+
+
+def validate_provenance(run):
+    text(run["created_at"], "run time", 100)
+    try:
+        require(datetime.fromisoformat(run["created_at"]).tzinfo is not None, "Run time needs a timezone.")
+    except ValueError as exc:
+        raise Invalid("Invalid run time.") from exc
+    metadata(run["metadata"])
     runner = run["runner"]
     require(isinstance(runner, dict), "Invalid runner metadata.")
+    if run["skill"] is None:
+        require(runner.get("kind") == "harbor" and runner.get("condition") == "baseline", "Only a Harbor baseline can omit the skill.")
+    else:
+        validate_skill(run["skill"])
     if runner.get("kind") == "import":
         shape(runner, ("kind",))
     elif runner.get("kind") == "command":
@@ -130,6 +143,15 @@ def validate_provenance(run):
         timeout = runner["timeout_seconds"]
         require(type(timeout) in (int, float) and math.isfinite(timeout) and 0 < timeout <= 300, "Invalid stored timeout.")
         require(type(runner["output_limit_bytes"]) is int and runner["output_limit_bytes"] == 256 * 1024, "Invalid stored output limit.")
+    elif runner.get("kind") == "harbor":
+        shape(runner, ("kind", "version", "experiment_id", "condition", "agent", "model"))
+        identifier(runner["experiment_id"])
+        identifier(runner["condition"])
+        identifier(runner["agent"])
+        text(runner["version"], "Harbor version", 50)
+        if runner["model"] is not None:
+            text(runner["model"], "model version", 200)
+        require((runner["condition"] == "baseline") == (run["skill"] is None), "Harbor condition and skill do not match.")
     else:
         raise Invalid("Unknown runner kind.")
 
@@ -152,6 +174,9 @@ def validate_check(check):
         require(isinstance(check["path"], list) and len(check["path"]) <= 32, "Invalid JSON path.")
         for part in check["path"]:
             require(isinstance(part, str) or (type(part) is int and part >= 0), "Use string keys or nonnegative array indices.")
+    elif kind == "harbor_reward":
+        shape(check, ("id", "kind", "reward"))
+        require(bool(text(check["reward"], "reward key", 200)), "Reward key cannot be empty.")
     elif kind == "tool_called":
         shape(check, ("id", "kind", "tool"), ("arguments",))
         text(check["tool"], "tool name", 200)
@@ -288,6 +313,12 @@ def evaluate(case, row):
                         else:
                             raise LookupError("JSON path does not match the output.")
                     passed = canonical(target) == canonical(check["value"])
+                elif kind == "harbor_reward":
+                    harbor = row.get("metadata", {}).get("harbor")
+                    require(isinstance(harbor, dict) and isinstance(harbor.get("rewards"), dict), "Missing Harbor rewards.")
+                    reward = harbor["rewards"].get(check["reward"])
+                    require(type(reward) in (int, float) and math.isfinite(reward) and reward in (0, 1), "Harbor criterion must return binary 0 or 1.")
+                    passed = reward == 1
                 elif kind == "tool_called":
                     passed = any(step["kind"] == "tool" and step["tool"] == check["tool"]
                                  and "error" not in step and ("arguments" not in check or
@@ -327,8 +358,7 @@ class Store:
         require(path.is_dir() and not path.is_symlink(), "Run directory is not available.")
         target = path / "run.json"
         require(not target.exists() and not target.is_symlink(), "Run artifact already exists.")
-        raw = (json.dumps(run, indent=2, ensure_ascii=True, allow_nan=False) + "\n").encode()
-        require(len(raw) <= MAX_FILE, "Run artifact exceeds 16 MiB. Use fewer cases.")
+        raw = artifact_json(run)
         fd, temporary = tempfile.mkstemp(dir=path, prefix=".write-")
         try:
             with os.fdopen(fd, "wb") as stream:
@@ -415,7 +445,7 @@ def build_run(run_id, skill, data, rows, runner, meta):
         row = rows.get(case["id"], {"case_id": case["id"], "status": "error", "error": "No result was supplied.", "output": "", "steps": [], "metadata": {}})
         records.append({"case_id": case["id"], "case_sha256": fingerprint(case), "result": row, "evaluation": evaluate(case, row)})
     return {"schema_version": 1, "run_id": run_id, "created_at": now(), "skill": skill,
-            "dataset": data, "dataset_sha256": fingerprint(data), "runner": runner, "metadata": meta, "records": records}
+            "dataset": data, "dataset_sha256": fingerprint(data), "runner": runner, "metadata": metadata(meta), "records": records}
 
 
 def counts(values, names=STATUSES):

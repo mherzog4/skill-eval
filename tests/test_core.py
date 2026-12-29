@@ -5,6 +5,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
+from unittest.mock import patch
 
 from skill_eval.core import (
     Conflict,
@@ -134,6 +135,15 @@ class StoreTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.store = Store(self.tmp.name)
         self.saved_run = make_run(self.store)
+
+    def test_oversized_run_never_publishes_artifact(self):
+        run = deepcopy(self.saved_run)
+        run["run_id"] = "oversized"
+        run["records"][0]["result"]["output"] = "Hello " + "x" * 2000
+        self.store.reserve("oversized")
+        with patch("skill_eval.core.MAX_FILE", 512), self.assertRaises(Invalid):
+            self.store.save(run)
+        self.assertFalse((self.store.runs / "oversized" / "run.json").exists())
 
     def test_round_trip_and_no_clobber(self):
         self.assertEqual(self.store.load("sample"), self.saved_run)

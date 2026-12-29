@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "skill-eval"
 version = "0.1.0"
-description = "Local evaluation of observed agent skill behavior"
+description = "Harbor-backed agent skill benchmarks and local human review"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = []
@@ -20,4 +20,9 @@ skill-eval = "skill_eval.cli:main"
 include = ["skill_eval*"]
 
 [tool.setuptools.package-data]
-skill_eval = ["web/*.html", "web/*.css", "web/*.js", "demo_data/*.json", "demo_data/*.md"]
+skill_eval = [
+    "web/*.html", "web/*.css", "web/*.js", "demo_data/*.json", "demo_data/*.md",
+    "harbor_data/*.json", "harbor_data/*.md", "harbor_data/skills/*/*.md",
+    "harbor_data/tasks/*/*.md", "harbor_data/tasks/*/*.toml",
+    "harbor_data/tasks/*/environment/*", "harbor_data/tasks/*/solution/*", "harbor_data/tasks/*/tests/*",
+]

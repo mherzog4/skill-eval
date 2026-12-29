@@ -52,6 +52,8 @@ def parser():
     root = argparse.ArgumentParser(description="Evaluate observed skill behavior with local runs and human review.")
     root.add_argument("--store", default=".skill-eval", help="Local data directory (default: .skill-eval).")
     commands = root.add_subparsers(dest="action", required=True)
+    from .harbor import configure
+    configure(commands)
     demo = commands.add_parser("demo", help="Run the bundled synthetic demo. No API key is needed.")
     demo.add_argument("--prefix", default=None, help="Run ID prefix. Existing IDs are never replaced.")
     for action in ("import", "run"):
@@ -96,6 +98,9 @@ def main(argv=None):
             emit(calibrate(read_json(args.humans), read_json(args.predictions), args.split))
             return 0
         store = Store(args.store)
+        if args.action == "harbor":
+            from .harbor import dispatch
+            return dispatch(args, store)
         if args.action == "demo":
             prefix = args.prefix or "demo-" + uuid.uuid4().hex[:8]
             data = dataset(read_json(DEMO / "cases.json"))
