@@ -44,7 +44,7 @@ class Handoff:
         self._stopped = False
         completed = run_process(["node", str(RUNTIME / "export-auth.mjs"), str(sdk_path()), model, str(self.auth_file)], b"", 45)
         require(completed["error"] is None and self.auth_file.is_file(),
-                "Pi could not resolve scoped OAuth access. No model call was made. Use Pi login, then retry.")
+                "Pi could not prepare this condition. No task started for it. Check the Pi login and model, then retry.")
         require(self.auth_file.stat().st_mode & 0o777 == 0o600, "The temporary credential file must have mode 0600.")
         request = read_json(self.auth_file)
         require(request.get("model") == model and isinstance(request.get("auth"), dict), "Invalid scoped Pi authentication result.")
