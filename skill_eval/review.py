@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from .core import Conflict, Invalid, parse_json, require
+from .diagnostics import for_record
 
 ASSETS = Path(__file__).parent / "web"
 SECURITY = {
@@ -28,6 +29,7 @@ def create_server(store, run, port=0):
     skill = run["skill"] or {}
     # Format evidence before browser JSON parsing can round large integers.
     display = [{"input": display_text(case["input"]), "metadata": display_text(case["metadata"]),
+                "diagnostic": for_record(record),
                 "criteria": display_text(case["checks"]),
                 "steps": [display_text(step["content"] if step["kind"] == "assistant" else
                           {k: v for k, v in step.items() if k not in ("kind", "tool")}) for step in record["result"]["steps"]],

@@ -6,14 +6,18 @@ import { pathToFileURL } from "node:url";
 const summary = { ok: false, input_tokens: 0, output_tokens: 0, cache_tokens: 0, cost_usd: 0,
   skill_files_read: [], tool_calls: {}, stop_reason: "error", thinking: "low" };
 let session;
+function accessExpired() {
+  summary.failure_code = "access_expired";
+  throw new Error("Access lease expired");
+}
 try {
   const [requestPath, instructionPath, skillsPath] = process.argv.slice(2);
   const request = JSON.parse(await readFile(requestPath, "utf8"));
   await unlink(requestPath);
-  const sdk = await import(pathToFileURL(process.env.SKILL_EVAL_PI_SDK).href);
   const [provider, ...modelParts] = request.model.split("/");
   if (provider !== "openai-codex") throw new Error("Unsupported provider");
-  if (!Number.isFinite(request.expires) || request.expires < Date.now() + 5 * 60 * 1000) throw new Error("Access lease expired");
+  if (!Number.isFinite(request.expires) || request.expires < Date.now() + 5 * 60 * 1000) accessExpired();
+  const sdk = await import(pathToFileURL(process.env.SKILL_EVAL_PI_SDK).href);
   const credential = { type: "oauth", access: request.auth.apiKey, refresh: "", expires: request.expires };
   // This read-only store has one access token and no refresh credential or file backing.
   const credentials = {
@@ -21,7 +25,7 @@ try {
     list: async () => [{ providerId: provider, type: "oauth" }],
     modify: async (id, fn) => {
       if (id !== provider) return undefined;
-      if (Date.now() + 5 * 60 * 1000 >= credential.expires) throw new Error("Access lease expired");
+      if (Date.now() + 5 * 60 * 1000 >= credential.expires) accessExpired();
       await fn(credential);
       return credential;
     },

@@ -458,6 +458,7 @@ def counts(values, names=STATUSES):
 
 
 def summarize(run, labels):
+    from .diagnostics import for_record
     records = run["records"]
     total = len(records)
     human = counts((labels.get(r["case_id"], {}).get("verdict") or "unreviewed" for r in records), ("pass", "fail", "unreviewed"))
@@ -472,6 +473,7 @@ def summarize(run, labels):
             slice_key = (key, canonical(value))
             slices.setdefault(slice_key, []).append(record)
     return {"run_id": run["run_id"], "total_cases": total,
+            "diagnostics": [{"case_id": record["case_id"], "diagnostic": for_record(record)} for record in records],
             "automated": counts(r["evaluation"]["status"] for r in records), "human": human,
             "reviewed_denominator": human["pass"] + human["fail"],
             "failure_categories": {tag: {"count": n, "human_fail_denominator": human["fail"]} for tag, n in sorted(categories.items())},

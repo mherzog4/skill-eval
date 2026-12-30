@@ -151,6 +151,25 @@ Model-backed agents also require `--model`. No credentials belong in these flags
 Harbor manages provider authentication. No provider calls occur during plan,
 import, or review.
 
+### Readiness and safe diagnostics
+
+```sh
+uv run --locked skill-eval harbor readiness planned-study
+# Explicitly allow a Docker probe and, for Pi OAuth, access resolution/refresh:
+uv run --locked skill-eval harbor readiness planned-study --approve-readiness
+```
+
+The first command only verifies local snapshots. It does not start Docker, resolve
+credentials, run tasks, or call a model. Active checks require the second flag and
+still run no tasks. Native Harbor provider access remains unknown.
+
+CLI reports and browser review show safe error phases, categories, and next steps.
+Setup, access expiry, agent timeout, missing output, and malformed rewards remain
+errors, not skill failures or human labels. Unsupported or older evidence shows an
+unknown phase. A retry needs a fresh approved attempt; access is not extended.
+Raw command output and provider error text are not retained by the scoped bridge.
+Readiness does not guarantee execution. Forced termination can prevent cleanup.
+
 ### Configured Pi OAuth (explicit opt-in)
 
 For an existing OpenAI Codex login in **Pi 1.7.0** (`@earendil-works/pi-coding-agent`), use:

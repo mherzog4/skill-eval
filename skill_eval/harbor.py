@@ -32,6 +32,13 @@ from .core import (
     validate_skill,
     versioned,
 )
+from .diagnostics import (
+    NATIVE_EXCEPTIONS,
+    DiagnosticError,
+    diagnostic,
+    error_result,
+    process_failure,
+)
 from .runner import run_process
 
 HARBOR_VERSION = "0.18.0"
@@ -300,6 +307,8 @@ def pi_summary(native):
     context = native.get("agent_result")
     require(isinstance(context, dict) and isinstance(context.get("metadata"), dict), "Missing Pi execution summary.")
     summary = context["metadata"].get("pi")
+    if isinstance(summary, dict) and summary.get("failure_code") == "access_expired":
+        raise DiagnosticError("access_expired")
     shape(summary, ("ok", "input_tokens", "output_tokens", "cache_tokens", "cost_usd", "skill_files_read", "tool_calls", "stop_reason", "thinking"))
     require(summary["ok"] is True and summary["stop_reason"] == "stop" and summary["thinking"] == "low", "Pi did not finish successfully.")
     for key in ("input_tokens", "output_tokens", "cache_tokens"):
@@ -339,16 +348,31 @@ def trial_result(store, plan, condition, trial, case):
             and agent.get("model_name") == plan["model"], "Harbor trial agent/model mismatch.")
     expected_skills = [] if condition["skill"] is None else [str(experiment_dir(store, plan["experiment_id"]) / "skills" / condition["name"] / condition["skill_dir"])]
     require(agent.get("skills", []) == expected_skills, "Harbor trial skills do not match the condition.")
-    require("exception_info" in native and native["exception_info"] is None and native.get("reward_valid", True) is True, "Harbor reported an errored or invalid trial.")
+    context = native.get("agent_result")
+    if plan.get("pi_oauth") and isinstance(context, dict):
+        pi = context.get("metadata", {}).get("pi") if isinstance(context.get("metadata"), dict) else None
+        if isinstance(pi, dict) and pi.get("failure_code") == "access_expired":
+            raise DiagnosticError("access_expired")
+    exception = native.get("exception_info")
+    if exception is not None:
+        kind = exception.get("exception_type") if isinstance(exception, dict) else None
+        raise DiagnosticError(NATIVE_EXCEPTIONS.get(kind, "unknown") if isinstance(kind, str) else "unknown")
+    require("exception_info" in native, "Harbor trial has no completion evidence.")
+    if native.get("reward_valid", True) is not True:
+        raise DiagnosticError("invalid_reward")
     if local_file(trial, "agent/exit-code.txt").exists():
         require(read_text(trial, "agent/exit-code.txt", 100).strip() == "0", "Harbor agent exited unsuccessfully.")
     verifier = native.get("verifier_result")
     if not isinstance(verifier, dict) or not isinstance(verifier.get("rewards"), dict):
-        raise Invalid("Harbor verifier did not return rewards.")
+        raise DiagnosticError("invalid_reward")
     key = case["checks"][0]["reward"]
     reward = verifier["rewards"].get(key)
-    require(type(reward) in (int, float) and math.isfinite(reward) and reward in (0, 1), "Expected the configured binary verifier reward.")
-    output = read_text(trial, "artifacts/" + plan["artifacts"][case["id"]])
+    if not (type(reward) in (int, float) and math.isfinite(reward) and reward in (0, 1)):
+        raise DiagnosticError("invalid_reward")
+    artifact = "artifacts/" + plan["artifacts"][case["id"]]
+    if not local_file(trial, artifact).exists():
+        raise DiagnosticError("missing_output")
+    output = read_text(trial, artifact)
     info = native.get("agent_info")
     if info is None:
         info = {}
@@ -385,10 +409,12 @@ def condition_run(store, plan, condition, failure=None):
             require(case_id not in rows, "Multiple trials for one task are not supported. Use one attempt.")
             try:
                 rows[case_id] = trial_result(store, plan, condition, trial, cases[case_id])
+            except DiagnosticError as exc:
+                rows[case_id] = error_result(case_id, exc.code)
             except (Invalid, OSError):
-                rows[case_id] = result({"case_id": case_id, "status": "error", "error": "Harbor trial, reward, provenance, or declared artifact is invalid. Inspect the local Harbor job."})
+                rows[case_id] = error_result(case_id, "unknown")
     else:
-        rows = {case["id"]: result({"case_id": case["id"], "status": "error", "error": failure}) for case in plan["dataset"]["cases"]}
+        rows = {case["id"]: error_result(case["id"], failure) for case in plan["dataset"]["cases"]}
     run = build_run(condition["run_id"], condition["skill"], plan["dataset"], rows, runner_info(plan, condition),
                     {"experiment_id": plan["experiment_id"], "condition": condition["name"],
                      "skill_executable_files": condition["skill_executable_files"], "warning": WARNING})
@@ -417,27 +443,33 @@ def execute(store, plan):
         require(not local_file(store.runs / condition["run_id"], "run.json").exists(), "Experiment already has imported runs.")
     for condition in plan["conditions"]:
         if failure is None:
-            if plan.get("pi_oauth"):
-                from .pi_oauth import scoped_pi
-                with scoped_pi(plan["model"]) as handoff:
-                    completed = run_process(command(store, plan, condition, jobs_dir=handoff.jobs), b"", plan["job_timeout"], env=handoff.env, graceful=True)
-                    handoff.stop_containers()
-                    privacy_error = handoff.publish(condition["name"], root / "jobs" / condition["name"])
-                    completed = {"error": privacy_error or completed["error"], "duration_ms": completed["duration_ms"],
-                                 "stdout": b"Raw command output is not retained in scoped OAuth mode.", "stderr": b""}
-            else:
-                completed = run_process(command(store, plan, condition), b"", plan["job_timeout"])
+            duration = 0
+            try:
+                if plan.get("pi_oauth"):
+                    from .pi_oauth import scoped_pi
+                    with scoped_pi(plan["model"]) as handoff:
+                        completed = run_process(command(store, plan, condition, jobs_dir=handoff.jobs), b"", plan["job_timeout"], env=handoff.env, graceful=True)
+                        handoff.stop_containers()
+                        privacy_error = handoff.publish(condition["name"], root / "jobs" / condition["name"])
+                        if privacy_error:
+                            raise DiagnosticError("unknown")
+                else:
+                    completed = run_process(command(store, plan, condition), b"", plan["job_timeout"])
+                duration = completed["duration_ms"]
+                failure = process_failure(completed["error"]) if completed["error"] else None
+            except DiagnosticError as exc:
+                failure = exc.code
+            except (Invalid, OSError):
+                failure = "unknown"
             write_new(root / (condition["name"] + "-command.json"),
-                      {"error": completed["error"], "duration_ms": completed["duration_ms"],
-                       "stdout": completed["stdout"].decode("utf-8", errors="replace"),
-                       "stderr": completed["stderr"].decode("utf-8", errors="replace")})
-            failure = completed["error"]
+                      {"error": diagnostic(failure)["detail"] if failure else None, "duration_ms": duration,
+                       "diagnostic_code": failure, "stdout": "", "stderr": ""})
         verify_snapshots(store, plan)
         run = condition_run(store, plan, condition, failure)
         store.save(run)
         runs.append(run)
         if any(record["result"]["status"] == "error" for record in run["records"]):
-            failure = "No job executed after an earlier condition error. Inspect the local Harbor job."
+            failure = "not_started"
     return runs
 
 
@@ -452,6 +484,10 @@ def configure(commands):
     actions = harbor.add_subparsers(dest="harbor_action", required=True)
     command_parser = actions.add_parser("init", help="Copy a synthetic, no-key Harbor task and demo skill.")
     command_parser.add_argument("directory")
+    command_parser = actions.add_parser("readiness", help="Inspect readiness without tasks or model calls.")
+    command_parser.add_argument("experiment_id")
+    command_parser.add_argument("--approve-readiness", action="store_true",
+                                help="Allow a Docker probe and, for a Pi OAuth plan, credential resolution/refresh. No task runs.")
     command_parser = actions.add_parser("import", help="Import a prepared experiment without execution.")
     command_parser.add_argument("experiment_id")
     for action in ("plan", "run"):
@@ -475,6 +511,11 @@ def dispatch(args, store):
         shutil.copytree(FIXTURE, args.directory)
         emit({"created": str(Path(args.directory)), "note": "Synthetic scripted-oracle demo. No model quality claim."})
         return 0
+    if args.harbor_action == "readiness":
+        from .readiness import inspect_readiness
+        report = inspect_readiness(store, args.experiment_id, args.approve_readiness, run_process)
+        emit(report)
+        return 1 if any(check["status"] == "error" for check in report["checks"]) else 0
     if args.harbor_action == "import":
         runs = import_experiment(store, args.experiment_id)
     else:

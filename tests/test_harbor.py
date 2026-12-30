@@ -562,8 +562,9 @@ class HarborTests(unittest.TestCase):
         for run in runs:
             self.assert_error_run(run)
         log = read_json(self.experiment(plan) / "baseline-command.json")
-        self.assertEqual(log["error"], "Command exited with status 7.")
-        self.assertEqual(log["stderr"], "Synthetic failure.\n")
+        self.assertEqual(log["diagnostic_code"], "command_failed")
+        self.assertEqual(log["error"], "The Harbor command exited unsuccessfully; its phase is unknown.")
+        self.assertEqual((log["stdout"], log["stderr"]), ("", ""))
         self.assertFalse((self.experiment(plan) / "candidate-command.json").exists())
         self.assertFalse((self.experiment(plan) / "second-command.json").exists())
 

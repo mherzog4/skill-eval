@@ -19,6 +19,8 @@ function render() {
   byId("input").textContent = display[index].input;
   byId("output").textContent = pretty(item.result.output);
   byId("runner-error").textContent = item.result.error || "";
+  const diagnostic = display[index].diagnostic;
+  byId("diagnostic").textContent = `${diagnostic.phase} / ${diagnostic.category}\n${diagnostic.detail}\nNext step: ${diagnostic.next_step}`;
   byId("case-meta").textContent = display[index].metadata;
   byId("criteria").textContent = display[index].criteria;
   byId("checks").textContent = pretty(item.evaluation);
