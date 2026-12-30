@@ -151,6 +151,50 @@ Model-backed agents also require `--model`. No credentials belong in these flags
 Harbor manages provider authentication. No provider calls occur during plan,
 import, or review.
 
+### Configured Pi OAuth (explicit opt-in)
+
+For an existing OpenAI Codex login in **Pi 1.7.0** (`@earendil-works/pi-coding-agent`), use:
+
+```sh
+uv run --locked skill-eval harbor run ./benchmark --name pi-study \
+  --variant candidate=path/to/skill --agent pi \
+  --model openai-codex/YOUR_PINNED_MODEL --pi-oauth --trust-harbor
+```
+
+This mode uses Pi's authentication API for that provider only. It does not copy
+the full credential store or send a refresh token to Docker. Pi can refresh the
+local login through its normal API. A private temporary file carries the access
+token to each trial. The SDK reads and deletes that file before it starts the
+agent, then keeps access in memory. Host temporary files are removed after each
+condition, including on failure. Cancellation also stops containers recorded in
+the private host ownership journal. Cleanup checks both Docker project and working
+directory labels; it does not remove unrelated containers. A forced `SIGKILL` or
+power loss can prevent cleanup. Inspect only that job's private files and containers.
+Removing a file does not revoke a token: it keeps its normal account permissions
+and provider expiry. Trust the task and image.
+Model requests send task and skill content to the selected provider.
+
+Each handoff lasts at most 15 minutes. A setup delay or sleep can expire it before
+model work starts. On macOS, prefix the run command with `caffeinate -i` to prevent
+idle sleep for that command. An expired handoff is an execution error, not a skill failure.
+
+Trials use the pinned Pi SDK, low thinking, four built-in tools (read, bash, edit,
+write), sequential execution, and an independent 90-second process limit. The
+baseline loads no skills. Variants load only their injected skill snapshots.
+Host settings, instructions, extensions, prompt templates, and MCP tools are not
+inherited. This is an isolated Pi SDK configuration, not the host's full Pi session.
+
+The runner records its SDK configuration, token counts, cost estimates, tool-call
+counts, and successful uses of the read tool on injected skill files. These are
+observations, not pass criteria. Cost estimates are not account billing records.
+It does not retain message bodies or reasoning. This mode retains only bounded native result files,
+verifier JSON, and artifacts. It drops raw agent/setup logs and command output.
+Detected credentials are removed from retained output and stop later conditions.
+
+Plan, import, and review do not access credentials. With `--pi-oauth`, printed
+Harbor commands need the managed temporary context: execute them with
+`skill-eval harbor run --pi-oauth`, not as standalone shell commands.
+
 ### Interpretation and limits
 
 The baseline has **no job-injected skill**. Task images and native agent setups

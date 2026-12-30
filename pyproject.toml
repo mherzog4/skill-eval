@@ -21,7 +21,7 @@ include = ["skill_eval*"]
 
 [tool.setuptools.package-data]
 skill_eval = [
-    "web/*.html", "web/*.css", "web/*.js", "demo_data/*.json", "demo_data/*.md",
+    "web/*.html", "web/*.css", "web/*.js", "demo_data/*.json", "demo_data/*.md", "pi_runtime/*.mjs",
     "harbor_data/*.json", "harbor_data/*.md", "harbor_data/skills/*/*.md",
     "harbor_data/tasks/*/*.md", "harbor_data/tasks/*/*.toml",
     "harbor_data/tasks/*/environment/*", "harbor_data/tasks/*/solution/*", "harbor_data/tasks/*/tests/*",

@@ -13,7 +13,7 @@ from .core import Invalid, canonical, metadata, parse_json, require, result
 MAX_OUTPUT = 256 * 1024
 
 
-def run_process(argv, payload, timeout):
+def run_process(argv, payload, timeout, *, env=None, graceful=False):
     require(os.name == "posix", "The command runner requires macOS or Linux. Import works on other platforms.")
     require(isinstance(argv, list) and argv and all(isinstance(arg, str) and arg and "\0" not in arg for arg in argv), "Supply an explicit nonempty command argv.")
     require(0 < timeout <= 3600, "Process timeout must be more than 0 and at most 3600 seconds.")
@@ -23,7 +23,7 @@ def run_process(argv, payload, timeout):
     failure = None
     try:
         process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                   shell=False, start_new_session=True)
+                                   shell=False, start_new_session=True, env=env)
     except (OSError, ValueError):
         return {"stdout": b"", "stderr": b"", "duration_ms": 0, "error": "Cannot start the command."}
     assert process.stdin is not None and process.stdout is not None and process.stderr is not None
@@ -63,7 +63,12 @@ def run_process(argv, payload, timeout):
                 if failure:
                     break
     finally:
-        # Kill the process group, including children that retain a pipe after the adapter exits.
+        if graceful and process.poll() is None:
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGINT)
+            with suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=10)
+        # Kill remaining children, including any that retain a pipe after the adapter exits.
         with suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGKILL)
         process.wait()

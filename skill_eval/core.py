@@ -144,7 +144,11 @@ def validate_provenance(run):
         require(type(timeout) in (int, float) and math.isfinite(timeout) and 0 < timeout <= 300, "Invalid stored timeout.")
         require(type(runner["output_limit_bytes"]) is int and runner["output_limit_bytes"] == 256 * 1024, "Invalid stored output limit.")
     elif runner.get("kind") == "harbor":
-        shape(runner, ("kind", "version", "experiment_id", "condition", "agent", "model"))
+        shape(runner, ("kind", "version", "experiment_id", "condition", "agent", "model"), ("pi_sdk",))
+        if "pi_sdk" in runner:
+            shape(runner["pi_sdk"], ("version", "thinking", "auth", "timeout_seconds"))
+            require(runner["agent"] == "pi" and runner["pi_sdk"] == {
+                "version": "1.7.0", "thinking": "low", "auth": "scoped-oauth", "timeout_seconds": 90}, "Invalid scoped Pi runner metadata.")
         identifier(runner["experiment_id"])
         identifier(runner["condition"])
         identifier(runner["agent"])

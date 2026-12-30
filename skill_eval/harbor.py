@@ -120,11 +120,13 @@ def experiment_dir(store, experiment_id):
     return path
 
 
-def command(store, plan, condition):
+def command(store, plan, condition, *, jobs_dir=None):
+    from .pi_oauth import AGENT_IMPORT
     root = experiment_dir(store, plan["experiment_id"])
-    argv = [*HARBOR_ARGV, "run", "--path", str(root / "tasks"), "--agent=" + plan["agent"],
+    agent = AGENT_IMPORT if plan.get("pi_oauth") else plan["agent"]
+    argv = [*HARBOR_ARGV, "run", "--path", str(root / "tasks"), "--agent=" + agent,
             "--env=docker", "--n-concurrent=" + str(plan["concurrency"]), "--n-attempts=1", "--max-retries=0",
-            "--jobs-dir", str(root / "jobs"), "--job-name=" + condition["name"], "--quiet"]
+            "--jobs-dir", str(jobs_dir if jobs_dir is not None else root / "jobs"), "--job-name=" + condition["name"], "--quiet"]
     if plan["model"] is not None:
         argv.append("--model=" + plan["model"])
     if condition["skill"] is not None:
@@ -132,8 +134,13 @@ def command(store, plan, condition):
     return argv
 
 
-def prepare(store, suite, experiment_id, variants, agent, model, concurrency=1, timeout=600):
+def prepare(store, suite, experiment_id, variants, agent, model, concurrency=1, timeout=600, pi_oauth=False):
     identifier(agent)
+    require(type(pi_oauth) is bool, "Invalid Pi OAuth selection.")
+    if pi_oauth:
+        require(agent == "pi" and isinstance(model, str) and model.startswith("openai-codex/") and model.split("/", 1)[1],
+                "Use --pi-oauth with --agent pi and an openai-codex model.")
+        require(concurrency == 1, "Scoped Pi OAuth currently requires sequential trials.")
     require(type(concurrency) is int and 1 <= concurrency <= 8, "Use 1–8 concurrent Harbor trials.")
     require(math.isfinite(timeout) and 0 < timeout <= 3600, "Use a job timeout of more than 0 and at most 3600 seconds.")
     if model is not None:
@@ -214,6 +221,8 @@ def prepare(store, suite, experiment_id, variants, agent, model, concurrency=1, 
     plan = {"schema_version": 1, "experiment_id": experiment_id, "created_at": now(), "harbor_version": HARBOR_VERSION,
             "agent": agent, "model": model, "concurrency": concurrency, "job_timeout": timeout,
             "dataset": data, "dataset_sha256": fingerprint(data), "artifacts": artifacts, "conditions": conditions}
+    if pi_oauth:
+        plan["pi_oauth"] = True
     write_new(root / "experiment.json", plan)
     return plan
 
@@ -222,7 +231,11 @@ def load_plan(store, experiment_id):
     root = experiment_dir(store, experiment_id)
     plan = read_json(local_file(root, "experiment.json"))
     versioned(plan, ("experiment_id", "created_at", "harbor_version", "agent", "model", "concurrency", "job_timeout",
-                    "dataset", "dataset_sha256", "artifacts", "conditions"))
+                    "dataset", "dataset_sha256", "artifacts", "conditions"), ("pi_oauth",))
+    require(type(plan.get("pi_oauth", False)) is bool, "Invalid stored Pi OAuth selection.")
+    if plan.get("pi_oauth"):
+        require(plan["agent"] == "pi" and isinstance(plan["model"], str) and plan["model"].startswith("openai-codex/")
+                and plan["model"].split("/", 1)[1] and plan["concurrency"] == 1, "Invalid scoped Pi OAuth plan.")
     require(plan["experiment_id"] == experiment_id and plan["harbor_version"] == HARBOR_VERSION, "Experiment ID or Harbor version mismatch.")
     data = dataset(plan["dataset"])
     require(fingerprint(data) == plan["dataset_sha256"], "Experiment dataset fingerprint mismatch.")
@@ -257,8 +270,11 @@ def load_plan(store, experiment_id):
 
 
 def runner_info(plan, condition):
-    return {"kind": "harbor", "version": HARBOR_VERSION, "experiment_id": plan["experiment_id"],
-            "condition": condition["name"], "agent": plan["agent"], "model": plan["model"]}
+    runner = {"kind": "harbor", "version": HARBOR_VERSION, "experiment_id": plan["experiment_id"],
+              "condition": condition["name"], "agent": plan["agent"], "model": plan["model"]}
+    if plan.get("pi_oauth"):
+        runner["pi_sdk"] = {"version": "1.7.0", "thinking": "low", "auth": "scoped-oauth", "timeout_seconds": 90}
+    return runner
 
 
 def verify_snapshots(store, plan):
@@ -280,6 +296,27 @@ def verify_snapshots(store, plan):
                     "A skill snapshot changed. Use a new experiment.")
 
 
+def pi_summary(native):
+    context = native.get("agent_result")
+    require(isinstance(context, dict) and isinstance(context.get("metadata"), dict), "Missing Pi execution summary.")
+    summary = context["metadata"].get("pi")
+    shape(summary, ("ok", "input_tokens", "output_tokens", "cache_tokens", "cost_usd", "skill_files_read", "tool_calls", "stop_reason", "thinking"))
+    require(summary["ok"] is True and summary["stop_reason"] == "stop" and summary["thinking"] == "low", "Pi did not finish successfully.")
+    for key in ("input_tokens", "output_tokens", "cache_tokens"):
+        require(type(summary[key]) is int and 0 <= summary[key] <= 10**9, "Invalid Pi usage count.")
+    cost = summary["cost_usd"]
+    require(type(cost) in (int, float) and math.isfinite(cost) and cost >= 0, "Invalid Pi cost estimate.")
+    reads = summary["skill_files_read"]
+    require(isinstance(reads, list) and len(reads) <= 64, "Invalid Pi skill reads.")
+    for path in reads:
+        require(isinstance(path, str) and path.startswith("/harbor/skills/") and len(path) <= 1000
+                and ".." not in PurePosixPath(path).parts, "Invalid Pi skill path.")
+    calls = summary["tool_calls"]
+    require(isinstance(calls, dict) and set(calls) <= {"read", "bash", "edit", "write"}
+            and all(type(count) is int and 0 <= count <= 1000 for count in calls.values()), "Invalid Pi tool counts.")
+    return summary
+
+
 def trial_result(store, plan, condition, trial, case):
     native = read_json(local_file(trial, "result.json"))
     require(isinstance(native, dict) and native.get("task_name") == case["id"] and native.get("trial_name") == trial.name, "Harbor trial identity mismatch.")
@@ -296,7 +333,10 @@ def trial_result(store, plan, condition, trial, case):
     require(isinstance(config, dict) and isinstance(config.get("task"), dict) and
             config["task"].get("path") == str(expected), "Harbor trial task does not match its snapshot.")
     agent = config.get("agent", {})
-    require(isinstance(agent, dict) and agent.get("name") == plan["agent"] and agent.get("model_name") == plan["model"], "Harbor trial agent/model mismatch.")
+    from .pi_oauth import AGENT_IMPORT
+    expected_agent = AGENT_IMPORT if plan.get("pi_oauth") else plan["agent"]
+    require(isinstance(agent, dict) and agent.get("name") == expected_agent and agent.get("import_path") is None
+            and agent.get("model_name") == plan["model"], "Harbor trial agent/model mismatch.")
     expected_skills = [] if condition["skill"] is None else [str(experiment_dir(store, plan["experiment_id"]) / "skills" / condition["name"] / condition["skill_dir"])]
     require(agent.get("skills", []) == expected_skills, "Harbor trial skills do not match the condition.")
     require("exception_info" in native and native["exception_info"] is None and native.get("reward_valid", True) is True, "Harbor reported an errored or invalid trial.")
@@ -319,10 +359,12 @@ def trial_result(store, plan, condition, trial, case):
         require(isinstance(model_info, dict), "Invalid Harbor model information.")
         agent_info["model_info"] = {key: text(model_info[key], "model " + key, 200)
                                      for key in ("name", "provider") if model_info.get(key) is not None}
-    return result({"case_id": case["id"], "status": "ok", "output": output, "steps": [],
-                   "metadata": {"harbor": {"trial_name": trial.name, "trial_result_sha256": fingerprint(native),
-                                             "rewards": {key: reward}, "agent_info": agent_info,
-                                             "started_at": native.get("started_at"), "finished_at": native["finished_at"]}}})
+    harbor = {"trial_name": trial.name, "trial_result_sha256": fingerprint(native),
+              "rewards": {key: reward}, "agent_info": agent_info,
+              "started_at": native.get("started_at"), "finished_at": native["finished_at"]}
+    if plan.get("pi_oauth"):
+        harbor["pi_sdk"] = pi_summary(native)
+    return result({"case_id": case["id"], "status": "ok", "output": output, "steps": [], "metadata": {"harbor": harbor}})
 
 
 def condition_run(store, plan, condition, failure=None):
@@ -375,7 +417,16 @@ def execute(store, plan):
         require(not local_file(store.runs / condition["run_id"], "run.json").exists(), "Experiment already has imported runs.")
     for condition in plan["conditions"]:
         if failure is None:
-            completed = run_process(command(store, plan, condition), b"", plan["job_timeout"])
+            if plan.get("pi_oauth"):
+                from .pi_oauth import scoped_pi
+                with scoped_pi(plan["model"]) as handoff:
+                    completed = run_process(command(store, plan, condition, jobs_dir=handoff.jobs), b"", plan["job_timeout"], env=handoff.env, graceful=True)
+                    handoff.stop_containers()
+                    privacy_error = handoff.publish(condition["name"], root / "jobs" / condition["name"])
+                    completed = {"error": privacy_error or completed["error"], "duration_ms": completed["duration_ms"],
+                                 "stdout": b"Raw command output is not retained in scoped OAuth mode.", "stderr": b""}
+            else:
+                completed = run_process(command(store, plan, condition), b"", plan["job_timeout"])
             write_new(root / (condition["name"] + "-command.json"),
                       {"error": completed["error"], "duration_ms": completed["duration_ms"],
                        "stdout": completed["stdout"].decode("utf-8", errors="replace"),
@@ -412,6 +463,7 @@ def configure(commands):
         command_parser.add_argument("--model", help="Pinned model identifier. No credentials in arguments.")
         command_parser.add_argument("--concurrency", type=int, default=1)
         command_parser.add_argument("--job-timeout", type=float, default=600)
+        command_parser.add_argument("--pi-oauth", action="store_true", help="Use explicit, temporary openai-codex access through the installed Pi 1.7.0 SDK. Agent limit: 90 seconds.")
         if action == "run":
             command_parser.add_argument("--trust-harbor", action="store_true", help="Allow trusted task code, Docker, and any selected model costs.")
 
@@ -428,7 +480,7 @@ def dispatch(args, store):
     else:
         require(args.harbor_action == "plan" or args.trust_harbor, "Harbor execution needs --trust-harbor. Plan and import never execute code.")
         plan = prepare(store, args.suite, args.name or "study-" + uuid.uuid4().hex[:8], args.variant,
-                       args.agent, args.model, args.concurrency, args.job_timeout)
+                       args.agent, args.model, args.concurrency, args.job_timeout, args.pi_oauth)
         if args.harbor_action == "plan":
             emit({"experiment_id": plan["experiment_id"], "trials": len(plan["dataset"]["cases"]) * len(plan["conditions"]),
                   "commands": [command(store, plan, condition) for condition in plan["conditions"]], "warning": WARNING})
