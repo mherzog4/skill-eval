@@ -49,6 +49,112 @@ Commit `uv.lock` with dependency changes. The build uses setuptools. The applica
 still has no runtime dependencies or model SDK. Licensing is pending. No public
 license is selected.
 
+## Capture a failed Pi task as a private draft
+
+Capture accepts an **explicitly supplied Pi 1.7.0 JSON event export**, not a Pi
+session history file. Supply a JSONL stream or a JSON array of events. Capture
+needs macOS or Linux. It does not start Pi, Harbor, Docker, commands, or models.
+It does not read Pi history, settings, authentication, or private skills. It does
+not upload data. No evaluation project or skill folder is required.
+
+For a local browser preview:
+
+```sh
+uv run --locked skill-eval capture ./selected-events.jsonl \
+  --artifact ./selected-answer.txt --draft-id observed-failure --port 8765
+```
+
+Open the printed loopback address. Outputs appear before task and tool-call
+context. Select evidence to remove, enter literal redactions, and describe the
+failure. Select **Apply changes and preview**. Inspect the sanitized text, then
+select **Approve and save draft**. Nothing is written before approval. Stop with
+Ctrl+C. Reload the same draft after restart:
+
+```sh
+uv run --locked skill-eval draft show observed-failure
+uv run --locked skill-eval draft review observed-failure --port 8765
+```
+
+For CLI-only review, put secret matches and failure text in an edits file, not
+in command arguments. Example `edits.json` (synthetic data only):
+
+```json
+{
+  "remove": ["item-2"],
+  "redact": [{"find": "SYNTHETIC_SECRET", "replace": "[REDACTED]"}],
+  "failure": "The output has the wrong item count."
+}
+```
+
+First inspect `capture ./selected-events.jsonl` to find evidence IDs. Then:
+
+```sh
+uv run --locked skill-eval capture ./selected-events.jsonl --edits ./edits.json
+# Inspect every retained item. Copy preview_sha256 from this sanitized preview.
+uv run --locked skill-eval capture ./selected-events.jsonl --edits ./edits.json \
+  --approve --expect-preview PREVIEW_SHA256 --draft-id observed-failure
+```
+
+Repeat the same `--artifact` selections in both CLI commands, if used. The hash
+binds approval to the exact sanitized preview, including the failure text.
+Changing retained content or edits changes the hash. Do not redirect an
+unsanitized preview into shared logs. Protect the edits file too. Browser edits
+remain in memory until approval; a stopped unsaved preview cannot be recovered.
+
+Only completed user/assistant text, assistant error text, model/provider/API
+identifiers, tool execution names/IDs/arguments, and final tool-result text and
+error flags are imported. Streaming updates, thinking blocks, signatures, images,
+usage, system/custom messages, session paths, tool details, and unrelated fields
+are not retained. Known sensitive argument keys are removed recursively.
+**Text secrets are not detected automatically. Automated secret detection is not
+a complete guarantee.** Inspect and remove or redact sensitive text yourself.
+JSON-shaped evidence is displayed as text; literal redactions match that displayed
+text, including JSON escapes. Use removal when a safe redaction is uncertain.
+
+Each `--artifact` selects one UTF-8 text file. Only its basename and selected text
+are retained, after preview edits. No directory scan or export-supplied file
+reference is followed. Inputs stay unchanged. Files are limited to 16 MiB for an
+export, 128 KiB per artifact (at most 32), 256 KiB per evidence item, and 64 KiB for
+edits or HTTP requests. Exports permit at most 5,000 events. Unsupported events,
+malformed data, duplicate keys, non-finite numbers, traversal, symlinks (including
+parent symlinks), and non-UTF-8 or NUL-containing artifacts are rejected.
+Supply real paths where a
+system directory is a symlink. Pi session headers must use session format 3.
+Lifecycle, queue, retry, and compaction events are ignored, not saved. This is a
+selected visible-event import, not a replay or a complete session archive.
+
+Drafts use `.skill-eval/drafts/ID/draft.json`. Directories must be owner-only
+(mode 700); files use mode 600. Existing shared storage permissions are rejected,
+not silently changed. Saved drafts are read-only and existing IDs are never
+replaced. Drafts have no checks, human verdict, or approved-case state. They never
+enter run summaries, `check`, comparisons, or approved regression suites. Existing
+run/import/label formats are unchanged. Only one local user should use a review
+server; loopback access is not protection from other processes with that user's
+permissions.
+
+### Capture interfaces for follow-up work
+
+`skill_eval.capture.preview(export, artifacts=(), pi_version=None)` and
+`edit_preview(preview, spec)` return in-memory evidence. `present(preview)` adds
+`preview_sha256`. `Drafts(root).save(preview, draft_id, expected)` and
+`load(draft_id)` handle private immutable storage. `Capture(root, export=...,
+artifacts=..., pi_version=..., draft_id=...)` provides `view()` and `update(route,
+body)` for the shared review server. Omit `export` to load a read-only draft.
+
+HTTP uses `GET /api/capture`, `POST /api/capture/preview` (the edits object), and
+`POST /api/capture/save` (`{"approve":true,"preview_sha256":"..."}`). Responses
+contain `preview`, `draft`, and `warning`; GET also returns the mutation token.
+POST requires the exact loopback Origin and `X-Review-Token`. The existing review
+server supplies bounded bodies, fixed routes, Host checks, and security headers.
+
+Draft schema 1 has `kind: "failure_draft"`, `status: "draft"`, `draft_id`,
+`created_at`, `source`, `items`, and `failure`. `source` has `format:
+"pi-json-events"` and `pi_version` (null unless explicitly supplied with
+`--pi-version 1.7.0`; this is a user declaration, not runtime verification).
+Each evidence item has `id`, `kind` (`task`, `assistant`, `version`, `tool_call`,
+`tool_result`, or `artifact`), and sanitized `text`. Intended outcomes and check
+qualification are not part of this slice.
+
 ## Skill benchmarks with Harbor
 
 <!-- Harbor commands, version, and manifest from skill_eval/harbor.py and skill_eval/harbor_data/ -->
@@ -579,12 +685,15 @@ to the ignored `.browser-artifacts/` directory.
 uv sync --locked --group browser
 uv run --locked --group browser playwright install chromium --only-shell
 uv run --locked --group browser python -m tests.browser_review
+uv run --locked --group browser python -m tests.browser_capture
 ```
 
 For an existing Chrome installation, omit the browser download and use
 `SKILL_EVAL_BROWSER_CHANNEL=chrome uv run --locked --group browser python -m tests.browser_review`.
-The optional `browser` dependency group contains Playwright. The application does
-not need it.
+Use the same channel setting for `tests.browser_capture`. That check covers
+preview, redaction, removal, approval, reload, CLI retrieval, safe text, and mobile
+layout with synthetic events only. The optional `browser` dependency group
+contains Playwright. The application does not need it.
 
 Deferred: hosted storage, rich media, native trajectory import, multi-step task
 comparisons, automatic sampling, judge-prompt editing, multiple reviewers,

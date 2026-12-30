@@ -23,10 +23,11 @@ def display_text(value):
     return value if isinstance(value, str) else json.dumps(value, indent=2, ensure_ascii=True)
 
 
-def create_server(store, run, port=0):
+def create_server(store, run, port=0, *, capture=None):
     require(type(port) is int and 0 <= port <= 65535, "Use a port from 0 to 65535.")
     token = secrets.token_urlsafe(32)
-    skill = run["skill"] or {}
+    run = run or {}
+    skill = run.get("skill") or {}
     # Format evidence before browser JSON parsing can round large integers.
     display = [{"input": display_text(case["input"]), "metadata": display_text(case["metadata"]),
                 "diagnostic": for_record(record),
@@ -38,7 +39,7 @@ def create_server(store, run, port=0):
                     "skill_version": skill.get("version"), "case_sha256": record["case_sha256"],
                     "dataset_sha256": run["dataset_sha256"], "runner": run["runner"],
                     "run_metadata": run["metadata"], "result_metadata": record["result"]["metadata"]})}
-               for case, record in zip(run["dataset"]["cases"], run["records"], strict=True)]
+               for case, record in zip(run.get("dataset", {}).get("cases", []), run.get("records", []), strict=True)]
 
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
@@ -74,7 +75,10 @@ def create_server(store, run, port=0):
             if not self.allowed():
                 return
             try:
-                if self.path == "/api/run":
+                if capture is not None and self.path == "/api/capture":
+                    self.send(200, {**capture.view(), "token": token})
+                    return
+                if capture is None and self.path == "/api/run":
                     self.send(200, {"run": run, "labels": store.labels(run), "token": token, "display": display})
                     return
                 assets = {"/": ("index.html", "text/html; charset=utf-8"),
@@ -84,6 +88,8 @@ def create_server(store, run, port=0):
                     self.send(404, {"error": "Route not found."})
                     return
                 name, content_type = assets[self.path]
+                if capture is not None and name in ("index.html", "app.js"):
+                    name = "capture-" + name
                 self.send(200, (ASSETS / name).read_bytes(), content_type)
             except (Invalid, OSError, sqlite3.Error):
                 self.send(500, {"error": "Cannot read local review data."})
@@ -91,7 +97,8 @@ def create_server(store, run, port=0):
         def do_POST(self):
             if not self.allowed():
                 return
-            if self.path != "/api/label":
+            routes = ("/api/capture/preview", "/api/capture/save") if capture is not None else ("/api/label",)
+            if self.path not in routes:
                 self.send(404, {"error": "Route not found."})
                 return
             if (self.headers.get_all("Origin", []) != [f"http://127.0.0.1:{server.server_port}"] or
@@ -108,15 +115,18 @@ def create_server(store, run, port=0):
                 raw = self.rfile.read(length)
                 require(len(raw) == length, "Incomplete request body.")
                 body = parse_json(raw)
-                require(isinstance(body, dict) and set(body) == {"case_id", "label"}, "Supply case_id and label.")
-                saved = store.label(run, body["case_id"], body["label"])
-                self.send(200, saved)
+                if capture is not None:
+                    self.send(200, capture.update(self.path, body))
+                else:
+                    require(isinstance(body, dict) and set(body) == {"case_id", "label"}, "Supply case_id and label.")
+                    saved = store.label(run, body["case_id"], body["label"])
+                    self.send(200, saved)
             except Conflict as exc:
                 self.send(409, {"error": str(exc)})
             except (Invalid, ValueError, TypeError, RecursionError):
-                self.send(400, {"error": "Invalid review data. No label was saved."})
+                self.send(400, {"error": "Invalid review data. No changes were saved."})
             except (OSError, sqlite3.Error):
-                self.send(500, {"error": "Cannot save the label. Keep your notes and retry."})
+                self.send(500, {"error": "Cannot save local review data. Keep your notes and retry."})
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     return server

@@ -54,6 +54,8 @@ def parser():
     commands = root.add_subparsers(dest="action", required=True)
     from .harbor import configure
     configure(commands)
+    from .capture import configure as configure_capture
+    configure_capture(commands)
     demo = commands.add_parser("demo", help="Run the bundled synthetic demo. No API key is needed.")
     demo.add_argument("--prefix", default=None, help="Run ID prefix. Existing IDs are never replaced.")
     for action in ("import", "run"):
@@ -97,6 +99,9 @@ def main(argv=None):
         if args.action == "calibrate":
             emit(calibrate(read_json(args.humans), read_json(args.predictions), args.split))
             return 0
+        if args.action in ("capture", "draft"):
+            from .capture import dispatch
+            return dispatch(args)
         store = Store(args.store)
         if args.action == "harbor":
             from .harbor import dispatch
