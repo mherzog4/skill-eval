@@ -1,5 +1,6 @@
 """Opt-in real-browser qualification acceptance. Synthetic data; loopback only."""
 
+import hashlib
 import json
 import os
 import subprocess
@@ -53,8 +54,13 @@ def main():
                         expect(page.locator("#notice")).to_contain_text("unqualified")
                         assert page.evaluate("window.injected") is None
                         page.get_by_label("Intended task outcome", exact=True).fill("Return the synthetic correct answer requested by the selected task.")
-                        page.get_by_label("Deterministic check (JSON)", exact=True).fill(json.dumps({"id": "answer", "kind": "contains", "text": "correct answer"}))
-                        page.get_by_label("Correct result (JSON)", exact=True).fill(json.dumps({"case_id": "browser-case", "status": "ok", "output": "correct answer"}))
+                        numbers = {"large": 9007199254740993, "negative": -9007199254740993,
+                                   "fraction": 1.2345678901234567, "negative_zero": -0.0,
+                                   "small": 5e-324, "large_float": 1e300, "integer_float": 1.0}
+                        check = {"id": "answer", "kind": "json_equals", "path": [], "value": numbers}
+                        correct = {"case_id": "browser-case", "status": "ok", "output": json.dumps(numbers), "metadata": numbers}
+                        page.get_by_label("Deterministic check (JSON)", exact=True).fill(json.dumps(check))
+                        page.get_by_label("Correct result (JSON)", exact=True).fill(json.dumps(correct))
                         page.get_by_role("button", name="Evaluate proposal", exact=True).click()
                         expect(page.locator("#notice")).to_contain_text("awaiting_approval")
                         expect(page.locator("#evidence")).to_contain_text('"fail"')
@@ -67,6 +73,30 @@ def main():
                         page.reload()
                         expect(page.locator("#notice")).to_contain_text("gate eligible: true")
                         expect(page.locator("#approval")).to_contain_text("I checked the task")
+                        approved = cli("qualify", "show", "browser-case")
+                        assert approved["proposal"]["spec"]["check"] == check
+                        assert approved["proposal"]["spec"]["correct_result"] == correct
+                        for key, fixture in (("check", {"schema_version": 1, "check": check}),
+                                             ("correct", {"schema_version": 1, "result": {**correct, "steps": []}}),
+                                             ("proposal", approved["proposal"]), ("evidence", approved["evidence"])):
+                            digest = hashlib.sha256(json.dumps(fixture, sort_keys=True, ensure_ascii=True,
+                                                                separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+                            bound = approved["proposal"] if key in ("check", "correct") else approved["approval"]
+                            assert bound[f"{key}_sha256"] == digest
+                        assert page.locator("#check").input_value() == json.dumps(check, indent=2, ensure_ascii=True)
+                        assert page.locator("#correct").input_value() == json.dumps(correct, indent=2, ensure_ascii=True)
+                        assert page.locator("#evidence").inner_text() == json.dumps(approved["evidence"], indent=2, ensure_ascii=True)
+                        assert page.locator("#approval").inner_text() == json.dumps(approved["approval"], indent=2, ensure_ascii=True)
+                        for field in ("check", "correct"):
+                            page.locator(f"#{field}").fill('{"malformed":')
+                            page.locator("#propose").click()
+                            expect(page.locator("#notice")).to_contain_text("Invalid")
+                            expect(page.locator("#approve")).to_be_disabled()
+                            assert cli("qualify", "show", "browser-case") == approved
+                            page.reload()
+                            expect(page.locator("#notice")).to_contain_text("gate eligible: true")
+                            assert page.locator("#check").input_value() == json.dumps(check, indent=2, ensure_ascii=True)
+                            assert page.locator("#correct").input_value() == json.dumps(correct, indent=2, ensure_ascii=True)
                         # A second tab holds the old revision while the first changes the fixture.
                         stale = browser.new_page()
                         stale.goto(origin)
@@ -99,7 +129,7 @@ def main():
         assert cli("draft", "show", "browser-case") == draft
         state = cli("qualify", "show", "browser-case")
         assert state["status"] == "rejected" and not state["gate_eligible"]
-        print("Browser qualification passed: propose, evidence, explicit approval, reload, fixture invalidation, stale edit, rejection, inert text, mobile, loopback only.")
+        print("Browser qualification passed: exact numeric check/fixture transport and display, evidence, approval/reload, malformed JSON without mutation, fixture invalidation, stale edit, rejection, inert text, mobile, loopback only.")
 
 
 if __name__ == "__main__":

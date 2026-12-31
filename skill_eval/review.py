@@ -103,7 +103,7 @@ def create_server(store, run, port=0, *, capture=None, qualification=None):
         def do_POST(self):
             if not self.allowed():
                 return
-            routes = (("/api/qualification/propose", "/api/qualification/approve") if qualification is not None else
+            routes = (("/api/qualification/propose", "/api/qualification/propose-text", "/api/qualification/approve") if qualification is not None else
                       ("/api/capture/preview", "/api/capture/save") if capture is not None else ("/api/label",))
             if self.path not in routes:
                 self.send(404, {"error": "Route not found."})
