@@ -217,12 +217,17 @@ Private, immutable revisions use `.skill-eval/qualified-cases/ID/N.json`, outsid
 runs and labels, with the same path and permission protections as drafts. Each
 case permits at most 1,000 revisions; files are bounded to 16 MiB. Proposals and
 HTTP bodies are bounded to 64 KiB. Revision plus state hash prevents stale saves,
-including saves from another process. Local file hashes are not signatures.
+including saves from another process. An explicitly imported portable case keeps
+its approved revision in `imported.json`; later revisions continue from it.
+Missing earlier history is not created. Local file hashes are not signatures.
 
 HTTP uses `GET /api/qualification` and `POST /api/qualification/propose` or
 `/api/qualification/approve`. POST includes `revision`, `state_sha256`, plus
-`proposal` or `approve: true` and `note`. GET returns the mutation token. The
-shared loopback, Origin, token, Host, and plain-text rendering protections apply.
+`proposal` or `approve: true` and `note`. The browser uses `propose-text` with
+raw check/fixture JSON strings; Python parses them without browser number
+rounding. Server-formatted display strings preserve exact numeric evidence.
+GET returns the mutation token. The shared loopback, Origin, token, Host, and
+plain-text rendering protections apply.
 
 ## Replay one qualified captured case
 
@@ -336,7 +341,11 @@ selected replay plans already have results, `comparison show` compares those
 artifacts without another trial. A partially executed pair cannot be restarted;
 inspect its results before preparing fresh plans and approvals. A durable
 single-use claim also prevents restarting a pair after an interrupted command.
-Do not execute the same replay plan separately while a pair is running.
+A shared atomic claim protects each Harbor experiment before authentication or
+process startup, across replay, pair, repeat and gate entry points. A conflicting
+or interrupted claim cannot start another trial; prepare a fresh plan instead of
+deleting the claim. Execution or evaluator errors stop later arms; ordinary
+criterion failures remain comparison evidence.
 
 CLI JSON and the browser show old/new artifacts first, automatic check
 transitions, the first failed criterion or runtime phase, activation observations,
@@ -387,9 +396,16 @@ uv run --locked skill-eval --store ./another-private-store suite rebind imported
   --expect-suite SUITE_SHA256
 ```
 
+Explicit import restores the identical approved draft and qualification snapshot
+in the new private store. It preserves timestamps, hashes and approval; it does
+not invent prior revisions, re-approve the check, or change human labels.
+Existing draft, qualification or suite IDs are rejected, never replaced. A later
+proposal clears approval normally. An interrupted import can leave partial local
+records that need inspection and manual cleanup; retry does not overwrite them.
+
 Rebind checks equal relative names, bytes, and executable flags and returns a
-local file mapping. It does not execute, install a draft into another store, or
-grant execution consent. New replay planning and approvals are still required;
+local file mapping. It does not execute, install another draft, or grant
+execution consent. New replay planning and approvals are still required;
 this is reconstructed context, not historical replay. Mutated files/checks,
 qualification/evaluator drift, or changed seals fail closed. Changes need a new
 case version and affected approvals. Hashes are not signatures against a malicious
@@ -584,9 +600,10 @@ The gate is CLI-only. It uses retained suites and the existing replay, matching,
 execution, and deterministic check contracts. It makes one **fresh control and
 candidate pair** per case, not a candidate-only comparison or an implicit prior
 baseline. Both skills and the exact gate plan need new execution approval.
-The retained case must have the identical current approved qualification in the
-same private store. A portable suite import alone does not install or approve a
-local draft; this gate does not restore those records or rewrite approvals.
+The retained case must have the identical approved qualification in the private
+store. Explicit portable suite import restores that original approved snapshot,
+so a fresh store can plan a gate without re-approval. The gate itself never
+creates or rewrites check approvals or human labels.
 
 Synthetic selection example, `gate-selection.json`:
 
@@ -631,7 +648,9 @@ builds outside the process, and local file validation are not a total wall-clock
 SLA. There is **no token or dollar cap**. Cost consent approves the selected
 model execution, not a guaranteed price. No retries or additional trials occur.
 An interrupted gate is single-use; inspect its report and prepare a new plan.
-Do not run its replay plans or comparison pairs separately or concurrently.
+Shared experiment claims prevent duplicate replay work across entry points.
+Execution or evaluator errors stop remaining arms and cases. Completed results
+remain available; unstarted work is explicit and cannot pass the gate.
 
 `run` and `report` emit concise JSON to stdout and a human summary to stderr.
 Reports contain case/version, criterion transitions, and compatible pair/plan/run
