@@ -23,7 +23,7 @@ def display_text(value):
     return value if isinstance(value, str) else json.dumps(value, indent=2, ensure_ascii=True)
 
 
-def create_server(store, run, port=0, *, capture=None, qualification=None):
+def create_server(store, run, port=0, *, capture=None, qualification=None, replay=None):
     require(type(port) is int and 0 <= port <= 65535, "Use a port from 0 to 65535.")
     token = secrets.token_urlsafe(32)
     run = run or {}
@@ -75,13 +75,16 @@ def create_server(store, run, port=0, *, capture=None, qualification=None):
             if not self.allowed():
                 return
             try:
+                if replay is not None and self.path == "/api/replay":
+                    self.send(200, {**replay.view(), "token": token})
+                    return
                 if qualification is not None and self.path == "/api/qualification":
                     self.send(200, {**qualification.view(), "token": token})
                     return
                 if capture is not None and self.path == "/api/capture":
                     self.send(200, {**capture.view(), "token": token})
                     return
-                if capture is None and qualification is None and self.path == "/api/run":
+                if capture is None and qualification is None and replay is None and self.path == "/api/run":
                     self.send(200, {"run": run, "labels": store.labels(run), "token": token, "display": display})
                     return
                 assets = {"/": ("index.html", "text/html; charset=utf-8"),
@@ -92,7 +95,9 @@ def create_server(store, run, port=0, *, capture=None, qualification=None):
                     return
                 name, content_type = assets[self.path]
                 if name in ("index.html", "app.js"):
-                    if qualification is not None:
+                    if replay is not None:
+                        name = "replay-" + name
+                    elif qualification is not None:
                         name = "qualification-" + name
                     elif capture is not None:
                         name = "capture-" + name
@@ -103,7 +108,8 @@ def create_server(store, run, port=0, *, capture=None, qualification=None):
         def do_POST(self):
             if not self.allowed():
                 return
-            routes = (("/api/qualification/propose", "/api/qualification/approve") if qualification is not None else
+            routes = (() if replay is not None else
+                      ("/api/qualification/propose", "/api/qualification/approve") if qualification is not None else
                       ("/api/capture/preview", "/api/capture/save") if capture is not None else ("/api/label",))
             if self.path not in routes:
                 self.send(404, {"error": "Route not found."})

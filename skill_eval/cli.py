@@ -58,6 +58,8 @@ def parser():
     configure_capture(commands)
     from .qualification import configure as configure_qualification
     configure_qualification(commands)
+    from .replay import configure as configure_replay
+    configure_replay(commands)
     demo = commands.add_parser("demo", help="Run the bundled synthetic demo. No API key is needed.")
     demo.add_argument("--prefix", default=None, help="Run ID prefix. Existing IDs are never replaced.")
     for action in ("import", "run"):
@@ -107,7 +109,13 @@ def main(argv=None):
         if args.action in ("capture", "draft"):
             from .capture import dispatch
             return dispatch(args)
+        if args.action == "replay":
+            from .capture import safe_path
+            safe_path(args.store)
         store = Store(args.store)
+        if args.action == "replay":
+            from .replay import dispatch as dispatch_replay
+            return dispatch_replay(args, store)
         if args.action == "harbor":
             from .harbor import dispatch
             return dispatch(args, store)

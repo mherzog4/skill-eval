@@ -141,7 +141,7 @@ def command(store, plan, condition, *, jobs_dir=None):
     return argv
 
 
-def prepare(store, suite, experiment_id, variants, agent, model, concurrency=1, timeout=600, pi_oauth=False):
+def prepare(store, suite, experiment_id, variants, agent, model, concurrency=1, timeout=600, pi_oauth=False, *, replay=None):
     identifier(agent)
     require(type(pi_oauth) is bool, "Invalid Pi OAuth selection.")
     if pi_oauth:
@@ -154,6 +154,10 @@ def prepare(store, suite, experiment_id, variants, agent, model, concurrency=1, 
         require(bool(text(model, "model version", 200)) and "\0" not in model, "Supply a model version without credentials.")
     require(agent in ("oracle", "nop") or model is not None, "Supply --model for a model-backed agent.")
     require(isinstance(variants, list) and 1 <= len(variants) <= 8, "Supply 1–8 named skill variants.")
+    if replay is not None:
+        shape(replay, ("readiness", "qualified_case"))
+        require(len(variants) == 1 and variants[0].startswith("replay=") and concurrency == 1,
+                "Replay requires exactly one explicit replay condition.")
     sources = {}
     for variant in variants:
         name, separator, path = variant.partition("=")
@@ -203,7 +207,7 @@ def prepare(store, suite, experiment_id, variants, agent, model, concurrency=1, 
         artifacts[case_id] = task["artifact"]
     data = dataset({"schema_version": 1, "sampling": manifest["sampling"], "cases": cases})
     root = experiment_dir(store, experiment_id)
-    names = ["baseline", *sources]
+    names = list(sources) if replay is not None else ["baseline", *sources]
     for name in names:
         run_id = identifier(experiment_id + "-" + name)
         require(not (store.runs / run_id).exists(), "An experiment run ID already exists.")
@@ -215,6 +219,11 @@ def prepare(store, suite, experiment_id, variants, agent, model, concurrency=1, 
         copy_blobs(blobs, root / "tasks" / case_id)
     conditions = [{"name": "baseline", "run_id": experiment_id + "-baseline", "skill": None,
                    "skill_dir": None, "skill_executable_files": []}]
+    if replay is not None:
+        require(len(data["cases"]) == 1, "Replay requires exactly one case.")
+        data["cases"][0]["checks"] = [replay["qualified_case"]["proposal"]["check"]["check"]]
+        data = dataset(data)
+        conditions = []
     for name, (folder_name, blobs) in sources.items():
         target = root / "skills" / name / folder_name
         copy_blobs(blobs, target)
@@ -228,6 +237,8 @@ def prepare(store, suite, experiment_id, variants, agent, model, concurrency=1, 
     plan = {"schema_version": 1, "experiment_id": experiment_id, "created_at": now(), "harbor_version": HARBOR_VERSION,
             "agent": agent, "model": model, "concurrency": concurrency, "job_timeout": timeout,
             "dataset": data, "dataset_sha256": fingerprint(data), "artifacts": artifacts, "conditions": conditions}
+    if replay is not None:
+        plan["replay"] = replay
     if pi_oauth:
         plan["pi_oauth"] = True
     write_new(root / "experiment.json", plan)
@@ -238,7 +249,7 @@ def load_plan(store, experiment_id):
     root = experiment_dir(store, experiment_id)
     plan = read_json(local_file(root, "experiment.json"))
     versioned(plan, ("experiment_id", "created_at", "harbor_version", "agent", "model", "concurrency", "job_timeout",
-                    "dataset", "dataset_sha256", "artifacts", "conditions"), ("pi_oauth",))
+                    "dataset", "dataset_sha256", "artifacts", "conditions"), ("pi_oauth", "replay"))
     require(type(plan.get("pi_oauth", False)) is bool, "Invalid stored Pi OAuth selection.")
     if plan.get("pi_oauth"):
         require(plan["agent"] == "pi" and isinstance(plan["model"], str) and plan["model"].startswith("openai-codex/")
@@ -254,11 +265,23 @@ def load_plan(store, experiment_id):
         artifact = plan["artifacts"][case["id"]]
         relative(artifact)
         require(artifact == case["input"]["artifact"], "Artifact selection does not match the case fingerprint.")
-        require(len(case["checks"]) == 1 and case["checks"][0]["kind"] == "harbor_reward", "Expected one Harbor verifier criterion per task.")
+        if "replay" in plan:
+            shape(plan["replay"], ("readiness", "qualified_case"))
+            qualified = plan["replay"]["qualified_case"]
+            require(qualified.get("gate_eligible") is True and case["id"] == qualified["draft_id"] and
+                    case["checks"] == [qualified["proposal"]["check"]["check"]] and
+                    case["checks"][0]["kind"] in ("contains", "not_contains", "json_equals"),
+                    "Replay must retain the original qualified artifact criterion.")
+        else:
+            require(len(case["checks"]) == 1 and case["checks"][0]["kind"] == "harbor_reward", "Expected one Harbor verifier criterion per task.")
     require(type(plan["concurrency"]) is int and 1 <= plan["concurrency"] <= 8, "Invalid experiment concurrency.")
     timeout = plan["job_timeout"]
     require(type(timeout) in (int, float) and math.isfinite(timeout) and 0 < timeout <= 3600, "Invalid experiment timeout.")
-    require(isinstance(plan["conditions"], list) and 2 <= len(plan["conditions"]) <= 9, "Invalid experiment conditions.")
+    replay = "replay" in plan
+    require(isinstance(plan["conditions"], list) and
+            (len(plan["conditions"]) == 1 if replay else 2 <= len(plan["conditions"]) <= 9), "Invalid experiment conditions.")
+    if replay:
+        require(len(data["cases"]) == 1 and plan["concurrency"] == 1, "Replay requires one case and one trial.")
     names = set()
     for condition in plan["conditions"]:
         shape(condition, ("name", "run_id", "skill", "skill_dir", "skill_executable_files"))
@@ -272,7 +295,8 @@ def load_plan(store, experiment_id):
         else:
             require(name == "baseline" and condition["skill_dir"] is None and not condition["skill_executable_files"], "Only the baseline can omit a skill.")
         validate_provenance(build_run(condition["run_id"], condition["skill"], data, {}, runner_info(plan, condition), {}))
-    require(plan["conditions"][0]["name"] == "baseline", "The first condition must be the baseline.")
+    require(plan["conditions"][0]["name"] == ("replay" if replay else "baseline"),
+            "The first condition must be the baseline, or the sole explicit replay condition.")
     return plan
 
 
@@ -365,10 +389,12 @@ def trial_result(store, plan, condition, trial, case):
     verifier = native.get("verifier_result")
     if not isinstance(verifier, dict) or not isinstance(verifier.get("rewards"), dict):
         raise DiagnosticError("invalid_reward")
-    key = case["checks"][0]["reward"]
+    key = "reward" if "replay" in plan else case["checks"][0]["reward"]
     reward = verifier["rewards"].get(key)
     if not (type(reward) in (int, float) and math.isfinite(reward) and reward in (0, 1)):
         raise DiagnosticError("invalid_reward")
+    if "replay" in plan and reward != 1:
+        raise DiagnosticError("missing_output")
     artifact = "artifacts/" + plan["artifacts"][case["id"]]
     if not local_file(trial, artifact).exists():
         raise DiagnosticError("missing_output")
@@ -417,7 +443,10 @@ def condition_run(store, plan, condition, failure=None):
         rows = {case["id"]: error_result(case["id"], failure) for case in plan["dataset"]["cases"]}
     run = build_run(condition["run_id"], condition["skill"], plan["dataset"], rows, runner_info(plan, condition),
                     {"experiment_id": plan["experiment_id"], "condition": condition["name"],
-                     "skill_executable_files": condition["skill_executable_files"], "warning": WARNING})
+                     "skill_executable_files": condition["skill_executable_files"],
+                     "warning": plan["replay"]["readiness"]["warning"] if "replay" in plan else WARNING,
+                     **({"replay_plan_sha256": fingerprint(plan),
+                         "qualification_sha256": plan["replay"]["readiness"]["qualification_sha256"]} if "replay" in plan else {})})
     return run
 
 
@@ -436,6 +465,10 @@ def import_experiment(store, experiment_id):
 
 
 def execute(store, plan):
+    if "replay" in plan:
+        from .replay import load_plan as load_replay_plan
+        require(load_replay_plan(store, plan["experiment_id"])["plan"] == plan,
+                "Replay execution requires the unchanged sealed plan.")
     verify_snapshots(store, plan)
     runs, failure = [], None
     root = experiment_dir(store, plan["experiment_id"])

@@ -209,8 +209,9 @@ state, revision, `state_sha256`, status, and `gate_eligible`.
 `validate(saved_state, draft)` verifies fixture/check hashes and schema versions,
 the evaluator version/source hash, recomputed evidence, and bound human approval.
 Only qualified state is gate-eligible; this does not run a gate or retain a suite.
-Replay and retention are not implemented here. Existing run/check/label formats
-are unchanged. A core evaluator source change fails closed on old state.
+Replay uses this boundary below; retention is not implemented. Existing
+run/check/label formats are unchanged. A core evaluator source change fails closed
+on old state.
 
 Private, immutable revisions use `.skill-eval/qualified-cases/ID/N.json`, outside
 runs and labels, with the same path and permission protections as drafts. Each
@@ -222,6 +223,85 @@ HTTP uses `GET /api/qualification` and `POST /api/qualification/propose` or
 `/api/qualification/approve`. POST includes `revision`, `state_sha256`, plus
 `proposal` or `approve: true` and `note`. GET returns the mutation token. The
 shared loopback, Origin, token, Host, and plain-text rendering protections apply.
+
+## Replay one qualified captured case
+
+Replay supports one **reconstructed**, single-step Python/shell task. It is not
+exact historical replay. Original environment, skill, and model versions remain
+unavailable or unverified. There is no availability probe or 100x/human-pilot
+validation. Review the input files yourself; capture cannot recover missing files.
+
+Create `selection.json` with only explicitly selected local inputs:
+
+```json
+{
+  "environment": "python-3.11-bookworm",
+  "context": "reconstructed",
+  "requirements": [],
+  "required_files": ["input.txt"],
+  "files": [{"source": "./selected-input.txt", "target": "input.txt"}],
+  "skill": "./selected-skill",
+  "agent": "pi",
+  "model": "openai-codex/YOUR_PINNED_MODEL",
+  "pi_oauth": true,
+  "job_timeout": 600
+}
+```
+
+The skill must be a selected directory with `SKILL.md`. Files must exactly match
+the required list (1–32 files, at most 2 MiB total). Relative targets go under
+`/app`; output is `/app/answer.txt` (reserved, not an input). Symlinks, parent traversal, overlapping file
+paths, extra environment requirements, original-context requests, and unapproved
+qualifications block planning. No setup command, database, service, task network,
+or multi-step environment is supported. The image is
+`python:3.11.14-slim-bookworm`, with one CPU, 512 MiB memory, a 120-second build
+limit, a 90-second agent limit, and a 30-second verifier limit. Job timeout must
+be more than zero and at most 3600 seconds. Harbor keeps its bounded subprocess
+and scoped Pi handoff/owned cleanup paths. The supported model-backed agent is
+host-side Pi: explicitly select `"pi_oauth": true`, `"agent": "pi"`, and an
+`openai-codex/...` model. Passive review does not resolve or refresh access.
+Container-based provider clients and oracle are unsupported in this no-network
+environment. `nop` is available for diagnostics and fake-backend tests only.
+
+```sh
+uv run --locked skill-eval replay readiness observed-failure ./selection.json
+# Optional read-only browser: add --port 8765 to readiness or show.
+# Inspect files, settings, limits, and readiness_sha256 before planning.
+uv run --locked skill-eval replay plan observed-failure ./selection.json \
+  --name replay-1 --expect-readiness READINESS_SHA256
+uv run --locked skill-eval replay show replay-1 --port 8765
+# Stop the browser server. Inspect plan_sha256 and the exact command first.
+# Only the next command can execute Harbor/Docker or spend model costs:
+uv run --locked skill-eval replay run replay-1 \
+  --trust-plan PLAN_SHA256 --approve-cost PLAN_SHA256
+uv run --locked skill-eval review replay-1-replay
+```
+
+Readiness and planning do not run auth, provider, setup, skill instructions,
+containers, or models. HTTP is read-only (`GET /api/replay`) and has no execution
+or plan-write route. Plans contain exactly one case, one `replay` skill condition,
+and one attempt, with no baseline, retries, or extra arms. Legacy Harbor
+comparisons still require a baseline and variants. No hand-written eval project
+is needed. The tool generates the Harbor task and verifier.
+
+The verifier checks only artifact availability. **The original qualified
+`contains`, `not_contains`, or `json_equals` criterion is evaluated on the collected
+UTF-8 artifact by `core.evaluate`**, then displayed in the existing run browser.
+Qualification fixtures and criterion remain outside the agent image. Harbor
+exposes the generated verifier to the container only after agent completion. Runtime and missing-output
+errors cannot count as passes or semantic failures. Run review supports the
+existing human labels. One passing artifact is not a skill-quality claim.
+
+`skill_eval.replay.load_plan(store, plan_id)` is the passive, versioned loader for
+later comparison work. It returns the plan, fingerprint, exact argv, and trial
+count. Owner-only plan storage is under `experiments/ID`; the original plan and
+seal are read-only. Task/skill bytes, executable flags, checks, qualification,
+agent/model, and settings are fingerprinted. Changed snapshots, settings, or
+qualification refuse execution: review readiness and create a **new** plan ID.
+Source edits do not change copied snapshots. Local hashes are not signatures or
+protection against malicious code with the same user's permissions. Execution
+needs both trust and cost consent for the same immutable plan hash. Real Docker
+and model execution remain separately opt-in and were not validated for replay.
 
 ## Skill benchmarks with Harbor
 
@@ -755,6 +835,7 @@ uv run --locked --group browser playwright install chromium --only-shell
 uv run --locked --group browser python -m tests.browser_review
 uv run --locked --group browser python -m tests.browser_capture
 uv run --locked --group browser python -m tests.browser_qualification
+SKILL_EVAL_BROWSER_CHANNEL=chrome uv run --locked --group browser python -m tests.browser_replay
 ```
 
 For an existing Chrome installation, omit the browser download and use
@@ -763,6 +844,17 @@ Use the same channel setting for `tests.browser_capture`. That check covers
 preview, redaction, removal, approval, reload, CLI retrieval, safe text, and mobile
 layout with synthetic events only. The optional `browser` dependency group
 contains Playwright. The application does not need it.
+
+Replay's focused checks use synthetic inputs and an executable fake Harbor through
+the real bounded subprocess. They never invoke Harbor, Docker, providers, or auth:
+
+```sh
+uv run --locked python -m unittest tests.test_replay.ReplayTests tests.test_harbor tests.test_qualification tests.test_http
+```
+
+`tests.browser_replay` uses the same fake backend. It checks passive readiness,
+one-trial plan inspection, the collected artifact and original criterion, human
+label persistence, and mobile layout. It needs local Chrome, not Docker or a model.
 
 Deferred: hosted storage, rich media, native trajectory import, multi-step task
 comparisons, automatic sampling, judge-prompt editing, multiple reviewers,
