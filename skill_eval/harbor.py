@@ -1,9 +1,11 @@
 """Skill comparisons on Harbor's local Docker backend. No Harbor SDK dependency."""
 
 import hashlib
+import json
 import math
 import shutil
 import sys
+import time
 import tomllib
 import uuid
 from datetime import datetime
@@ -24,6 +26,7 @@ from .core import (
     read_json,
     require,
     result,
+    save_new_json,
     shape,
     skill_snapshot,
     summarize,
@@ -31,6 +34,13 @@ from .core import (
     validate_provenance,
     validate_skill,
     versioned,
+)
+from .diagnostics import (
+    NATIVE_EXCEPTIONS,
+    DiagnosticError,
+    diagnostic,
+    error_result,
+    process_failure,
 )
 from .runner import run_process
 
@@ -121,11 +131,12 @@ def experiment_dir(store, experiment_id):
 
 
 def command(store, plan, condition, *, jobs_dir=None):
-    from .pi_oauth import AGENT_IMPORT
+    from .pi_oauth import AGENT_IMPORT, ENVIRONMENT_IMPORT
     root = experiment_dir(store, plan["experiment_id"])
     agent = AGENT_IMPORT if plan.get("pi_oauth") else plan["agent"]
+    environment = ENVIRONMENT_IMPORT if plan.get("pi_oauth") else "docker"
     argv = [*HARBOR_ARGV, "run", "--path", str(root / "tasks"), "--agent=" + agent,
-            "--env=docker", "--n-concurrent=" + str(plan["concurrency"]), "--n-attempts=1", "--max-retries=0",
+            "--env=" + environment, "--n-concurrent=" + str(plan["concurrency"]), "--n-attempts=1", "--max-retries=0",
             "--jobs-dir", str(jobs_dir if jobs_dir is not None else root / "jobs"), "--job-name=" + condition["name"], "--quiet"]
     if plan["model"] is not None:
         argv.append("--model=" + plan["model"])
@@ -134,7 +145,7 @@ def command(store, plan, condition, *, jobs_dir=None):
     return argv
 
 
-def prepare(store, suite, experiment_id, variants, agent, model, concurrency=1, timeout=600, pi_oauth=False):
+def prepare(store, suite, experiment_id, variants, agent, model, concurrency=1, timeout=600, pi_oauth=False, *, replay=None):
     identifier(agent)
     require(type(pi_oauth) is bool, "Invalid Pi OAuth selection.")
     if pi_oauth:
@@ -146,7 +157,13 @@ def prepare(store, suite, experiment_id, variants, agent, model, concurrency=1, 
     if model is not None:
         require(bool(text(model, "model version", 200)) and "\0" not in model, "Supply a model version without credentials.")
     require(agent in ("oracle", "nop") or model is not None, "Supply --model for a model-backed agent.")
-    require(isinstance(variants, list) and 1 <= len(variants) <= 8, "Supply 1–8 named skill variants.")
+    if replay is not None:
+        shape(replay, ("readiness", "qualified_case"))
+    baseline = replay is not None and replay["readiness"].get("discovery", {}).get("mode") == "baseline"
+    require(isinstance(variants, list) and (len(variants) == 0 if baseline else 1 <= len(variants) <= 8), "Supply explicit skill variants, or an empty discovery baseline.")
+    if replay is not None:
+        require((baseline or (len(variants) == 1 and variants[0].startswith("replay="))) and concurrency == 1,
+                "Replay requires exactly one explicit replay condition.")
     sources = {}
     for variant in variants:
         name, separator, path = variant.partition("=")
@@ -196,7 +213,7 @@ def prepare(store, suite, experiment_id, variants, agent, model, concurrency=1, 
         artifacts[case_id] = task["artifact"]
     data = dataset({"schema_version": 1, "sampling": manifest["sampling"], "cases": cases})
     root = experiment_dir(store, experiment_id)
-    names = ["baseline", *sources]
+    names = ["baseline"] if baseline else list(sources) if replay is not None else ["baseline", *sources]
     for name in names:
         run_id = identifier(experiment_id + "-" + name)
         require(not (store.runs / run_id).exists(), "An experiment run ID already exists.")
@@ -208,6 +225,15 @@ def prepare(store, suite, experiment_id, variants, agent, model, concurrency=1, 
         copy_blobs(blobs, root / "tasks" / case_id)
     conditions = [{"name": "baseline", "run_id": experiment_id + "-baseline", "skill": None,
                    "skill_dir": None, "skill_executable_files": []}]
+    if replay is not None:
+        require(len(data["cases"]) == 1, "Replay requires exactly one case.")
+        data["cases"][0]["checks"] = [replay["qualified_case"]["proposal"]["check"]["check"]]
+        data = dataset(data)
+        conditions = []
+        if baseline:
+            (root / "skills").mkdir(mode=0o700)
+            conditions = [{"name": "baseline", "run_id": experiment_id + "-baseline", "skill": None,
+                           "skill_dir": None, "skill_executable_files": []}]
     for name, (folder_name, blobs) in sources.items():
         target = root / "skills" / name / folder_name
         copy_blobs(blobs, target)
@@ -221,6 +247,8 @@ def prepare(store, suite, experiment_id, variants, agent, model, concurrency=1, 
     plan = {"schema_version": 1, "experiment_id": experiment_id, "created_at": now(), "harbor_version": HARBOR_VERSION,
             "agent": agent, "model": model, "concurrency": concurrency, "job_timeout": timeout,
             "dataset": data, "dataset_sha256": fingerprint(data), "artifacts": artifacts, "conditions": conditions}
+    if replay is not None:
+        plan["replay"] = replay
     if pi_oauth:
         plan["pi_oauth"] = True
     write_new(root / "experiment.json", plan)
@@ -231,7 +259,7 @@ def load_plan(store, experiment_id):
     root = experiment_dir(store, experiment_id)
     plan = read_json(local_file(root, "experiment.json"))
     versioned(plan, ("experiment_id", "created_at", "harbor_version", "agent", "model", "concurrency", "job_timeout",
-                    "dataset", "dataset_sha256", "artifacts", "conditions"), ("pi_oauth",))
+                    "dataset", "dataset_sha256", "artifacts", "conditions"), ("pi_oauth", "replay", "repeat_id"))
     require(type(plan.get("pi_oauth", False)) is bool, "Invalid stored Pi OAuth selection.")
     if plan.get("pi_oauth"):
         require(plan["agent"] == "pi" and isinstance(plan["model"], str) and plan["model"].startswith("openai-codex/")
@@ -247,11 +275,26 @@ def load_plan(store, experiment_id):
         artifact = plan["artifacts"][case["id"]]
         relative(artifact)
         require(artifact == case["input"]["artifact"], "Artifact selection does not match the case fingerprint.")
-        require(len(case["checks"]) == 1 and case["checks"][0]["kind"] == "harbor_reward", "Expected one Harbor verifier criterion per task.")
+        if "replay" in plan:
+            shape(plan["replay"], ("readiness", "qualified_case"))
+            qualified = plan["replay"]["qualified_case"]
+            require(qualified.get("gate_eligible") is True and case["id"] == qualified["draft_id"] and
+                    case["checks"] == [qualified["proposal"]["check"]["check"]] and
+                    case["checks"][0]["kind"] in ("contains", "not_contains", "json_equals"),
+                    "Replay must retain the original qualified artifact criterion.")
+        else:
+            require(len(case["checks"]) == 1 and case["checks"][0]["kind"] == "harbor_reward", "Expected one Harbor verifier criterion per task.")
     require(type(plan["concurrency"]) is int and 1 <= plan["concurrency"] <= 8, "Invalid experiment concurrency.")
     timeout = plan["job_timeout"]
     require(type(timeout) in (int, float) and math.isfinite(timeout) and 0 < timeout <= 3600, "Invalid experiment timeout.")
-    require(isinstance(plan["conditions"], list) and 2 <= len(plan["conditions"]) <= 9, "Invalid experiment conditions.")
+    replay = "replay" in plan
+    if "repeat_id" in plan:
+        identifier(plan["repeat_id"])
+        require(replay, "Repeat trials require a sealed replay.")
+    require(isinstance(plan["conditions"], list) and
+            (len(plan["conditions"]) == 1 if replay else 2 <= len(plan["conditions"]) <= 9), "Invalid experiment conditions.")
+    if replay:
+        require(len(data["cases"]) == 1 and plan["concurrency"] == 1, "Replay requires one case and one trial.")
     names = set()
     for condition in plan["conditions"]:
         shape(condition, ("name", "run_id", "skill", "skill_dir", "skill_executable_files"))
@@ -265,7 +308,9 @@ def load_plan(store, experiment_id):
         else:
             require(name == "baseline" and condition["skill_dir"] is None and not condition["skill_executable_files"], "Only the baseline can omit a skill.")
         validate_provenance(build_run(condition["run_id"], condition["skill"], data, {}, runner_info(plan, condition), {}))
-    require(plan["conditions"][0]["name"] == "baseline", "The first condition must be the baseline.")
+    baseline = replay and plan["replay"]["readiness"].get("discovery", {}).get("mode") == "baseline"
+    require(plan["conditions"][0]["name"] == ("replay" if replay and not baseline else "baseline"),
+            "The first condition must be the baseline, or the sole explicit replay condition.")
     return plan
 
 
@@ -300,7 +345,9 @@ def pi_summary(native):
     context = native.get("agent_result")
     require(isinstance(context, dict) and isinstance(context.get("metadata"), dict), "Missing Pi execution summary.")
     summary = context["metadata"].get("pi")
-    shape(summary, ("ok", "input_tokens", "output_tokens", "cache_tokens", "cost_usd", "skill_files_read", "tool_calls", "stop_reason", "thinking"))
+    if isinstance(summary, dict) and summary.get("failure_code") in ("access_expired", "discovery_unavailable"):
+        raise DiagnosticError(summary["failure_code"])
+    shape(summary, ("ok", "input_tokens", "output_tokens", "cache_tokens", "cost_usd", "skill_files_read", "tool_calls", "stop_reason", "thinking"), ("discovery",))
     require(summary["ok"] is True and summary["stop_reason"] == "stop" and summary["thinking"] == "low", "Pi did not finish successfully.")
     for key in ("input_tokens", "output_tokens", "cache_tokens"):
         require(type(summary[key]) is int and 0 <= summary[key] <= 10**9, "Invalid Pi usage count.")
@@ -309,11 +356,14 @@ def pi_summary(native):
     reads = summary["skill_files_read"]
     require(isinstance(reads, list) and len(reads) <= 64, "Invalid Pi skill reads.")
     for path in reads:
-        require(isinstance(path, str) and path.startswith("/harbor/skills/") and len(path) <= 1000
-                and ".." not in PurePosixPath(path).parts, "Invalid Pi skill path.")
+        require(isinstance(path, str) and path.startswith(("/harbor/skills/", "/skill-eval-installed/skills/")) and len(path) <= 1000
+                and ".." not in PurePosixPath(path).parts and not any(ord(c) < 32 for c in path), "Invalid Pi skill path.")
     calls = summary["tool_calls"]
     require(isinstance(calls, dict) and set(calls) <= {"read", "bash", "edit", "write"}
             and all(type(count) is int and 0 <= count <= 1000 for count in calls.values()), "Invalid Pi tool counts.")
+    if "discovery" in summary:
+        from .discovery import validate_observation
+        validate_observation(summary["discovery"], reads)
     return summary
 
 
@@ -339,16 +389,33 @@ def trial_result(store, plan, condition, trial, case):
             and agent.get("model_name") == plan["model"], "Harbor trial agent/model mismatch.")
     expected_skills = [] if condition["skill"] is None else [str(experiment_dir(store, plan["experiment_id"]) / "skills" / condition["name"] / condition["skill_dir"])]
     require(agent.get("skills", []) == expected_skills, "Harbor trial skills do not match the condition.")
-    require("exception_info" in native and native["exception_info"] is None and native.get("reward_valid", True) is True, "Harbor reported an errored or invalid trial.")
+    context = native.get("agent_result")
+    if plan.get("pi_oauth") and isinstance(context, dict):
+        pi = context.get("metadata", {}).get("pi") if isinstance(context.get("metadata"), dict) else None
+        if isinstance(pi, dict) and pi.get("failure_code") in ("access_expired", "discovery_unavailable"):
+            raise DiagnosticError(pi["failure_code"])
+    exception = native.get("exception_info")
+    if exception is not None:
+        kind = exception.get("exception_type") if isinstance(exception, dict) else None
+        raise DiagnosticError(NATIVE_EXCEPTIONS.get(kind, "unknown") if isinstance(kind, str) else "unknown")
+    require("exception_info" in native, "Harbor trial has no completion evidence.")
+    if native.get("reward_valid", True) is not True:
+        raise DiagnosticError("invalid_reward")
     if local_file(trial, "agent/exit-code.txt").exists():
         require(read_text(trial, "agent/exit-code.txt", 100).strip() == "0", "Harbor agent exited unsuccessfully.")
     verifier = native.get("verifier_result")
     if not isinstance(verifier, dict) or not isinstance(verifier.get("rewards"), dict):
-        raise Invalid("Harbor verifier did not return rewards.")
-    key = case["checks"][0]["reward"]
+        raise DiagnosticError("invalid_reward")
+    key = "reward" if "replay" in plan else case["checks"][0]["reward"]
     reward = verifier["rewards"].get(key)
-    require(type(reward) in (int, float) and math.isfinite(reward) and reward in (0, 1), "Expected the configured binary verifier reward.")
-    output = read_text(trial, "artifacts/" + plan["artifacts"][case["id"]])
+    if not (type(reward) in (int, float) and math.isfinite(reward) and reward in (0, 1)):
+        raise DiagnosticError("invalid_reward")
+    if "replay" in plan and reward != 1:
+        raise DiagnosticError("missing_output")
+    artifact = "artifacts/" + plan["artifacts"][case["id"]]
+    if not local_file(trial, artifact).exists():
+        raise DiagnosticError("missing_output")
+    output = read_text(trial, artifact)
     info = native.get("agent_info")
     if info is None:
         info = {}
@@ -364,6 +431,11 @@ def trial_result(store, plan, condition, trial, case):
               "started_at": native.get("started_at"), "finished_at": native["finished_at"]}
     if plan.get("pi_oauth"):
         harbor["pi_sdk"] = pi_summary(native)
+        observation = harbor["pi_sdk"].get("discovery")
+        selected = plan.get("replay", {}).get("readiness", {}).get("discovery")
+        if observation is not None and selected is not None:
+            from .discovery import validate_observation
+            validate_observation(observation, harbor["pi_sdk"]["skill_files_read"], selected, condition["skill"])
     return result({"case_id": case["id"], "status": "ok", "output": output, "steps": [], "metadata": {"harbor": harbor}})
 
 
@@ -385,18 +457,28 @@ def condition_run(store, plan, condition, failure=None):
             require(case_id not in rows, "Multiple trials for one task are not supported. Use one attempt.")
             try:
                 rows[case_id] = trial_result(store, plan, condition, trial, cases[case_id])
+            except DiagnosticError as exc:
+                rows[case_id] = error_result(case_id, exc.code)
             except (Invalid, OSError):
-                rows[case_id] = result({"case_id": case_id, "status": "error", "error": "Harbor trial, reward, provenance, or declared artifact is invalid. Inspect the local Harbor job."})
+                rows[case_id] = error_result(case_id, "unknown")
     else:
-        rows = {case["id"]: result({"case_id": case["id"], "status": "error", "error": failure}) for case in plan["dataset"]["cases"]}
+        rows = {case["id"]: error_result(case["id"], failure) for case in plan["dataset"]["cases"]}
     run = build_run(condition["run_id"], condition["skill"], plan["dataset"], rows, runner_info(plan, condition),
                     {"experiment_id": plan["experiment_id"], "condition": condition["name"],
-                     "skill_executable_files": condition["skill_executable_files"], "warning": WARNING})
+                     "skill_executable_files": condition["skill_executable_files"],
+                     "warning": plan["replay"]["readiness"]["warning"] if "replay" in plan else WARNING,
+                     **({"replay_plan_sha256": fingerprint(plan),
+                         "qualification_sha256": plan["replay"]["readiness"]["qualification_sha256"]} if "replay" in plan else {})})
     return run
 
 
 def import_experiment(store, experiment_id):
     plan = load_plan(store, experiment_id)
+    require("repeat_id" not in plan, "Scheduled trials can only be recorded by their repeat scheduler.")
+    if "replay" in plan:
+        from .replay import load_plan as load_replay_plan
+        require(load_replay_plan(store, experiment_id)["plan"] == plan,
+                "Replay import requires the unchanged sealed plan and current qualification approval.")
     verify_snapshots(store, plan)
     for condition in plan["conditions"]:
         path = local_file(store.runs / condition["run_id"], "run.json")
@@ -409,35 +491,69 @@ def import_experiment(store, experiment_id):
     return runs
 
 
-def execute(store, plan):
+def execution_failed(runs):
+    return any(record["result"]["status"] == "error" or record["evaluation"]["status"] == "error"
+               for run in runs for record in run["records"])
+
+
+def execute(store, plan, *, repeat_id=None, deadline=None, clock=time.monotonic):
+    require(plan.get("repeat_id") == repeat_id, "Scheduled replay execution requires its repeat scheduler; no standalone run or retry.")
+
+    def remaining():
+        seconds = plan["job_timeout"] if deadline is None else min(plan["job_timeout"], deadline - clock())
+        require(seconds > 0, "Total execution budget exhausted.")
+        return seconds
+
+    require(load_plan(store, plan["experiment_id"]) == plan, "Execution requires the unchanged stored plan.")
+    if "replay" in plan:
+        from .replay import load_plan as load_replay_plan
+        require(load_replay_plan(store, plan["experiment_id"])["plan"] == plan,
+                "Replay execution requires the unchanged sealed plan.")
     verify_snapshots(store, plan)
     runs, failure = [], None
     root = experiment_dir(store, plan["experiment_id"])
     for condition in plan["conditions"]:
         require(not local_file(store.runs / condition["run_id"], "run.json").exists(), "Experiment already has imported runs.")
+    # Permanent claim: interruption must never make an approved trial available again.
+    try:
+        save_new_json(root / "execution.json", {"plan_sha256": fingerprint(plan), "claimed_at": now()})
+    except FileExistsError as exc:
+        raise Invalid("Experiment execution already claimed. No retry or concurrent start is permitted.") from exc
     for condition in plan["conditions"]:
         if failure is None:
-            if plan.get("pi_oauth"):
-                from .pi_oauth import scoped_pi
-                with scoped_pi(plan["model"]) as handoff:
-                    completed = run_process(command(store, plan, condition, jobs_dir=handoff.jobs), b"", plan["job_timeout"], env=handoff.env, graceful=True)
-                    handoff.stop_containers()
-                    privacy_error = handoff.publish(condition["name"], root / "jobs" / condition["name"])
-                    completed = {"error": privacy_error or completed["error"], "duration_ms": completed["duration_ms"],
-                                 "stdout": b"Raw command output is not retained in scoped OAuth mode.", "stderr": b""}
-            else:
-                completed = run_process(command(store, plan, condition), b"", plan["job_timeout"])
+            duration = 0
+            try:
+                if plan.get("pi_oauth"):
+                    from .pi_oauth import scoped_pi
+                    options = {} if deadline is None else {"timeout": min(45, remaining())}
+                    with scoped_pi(plan["model"], **options) as handoff:
+                        env = dict(handoff.env)
+                        env.pop("SKILL_EVAL_DISCOVERY", None)
+                        selected = plan.get("replay", {}).get("readiness", {}).get("selection", {}).get("discovery")
+                        if selected is not None:
+                            env["SKILL_EVAL_DISCOVERY"] = json.dumps(selected)
+                        completed = run_process(command(store, plan, condition, jobs_dir=handoff.jobs), b"", remaining(), env=env, graceful=deadline is None)
+                        handoff.stop_containers()
+                        privacy_error = handoff.publish(condition["name"], root / "jobs" / condition["name"])
+                        if privacy_error:
+                            raise DiagnosticError("unknown")
+                else:
+                    completed = run_process(command(store, plan, condition), b"", remaining())
+                duration = completed["duration_ms"]
+                failure = process_failure(completed["error"]) if completed["error"] else None
+            except DiagnosticError as exc:
+                failure = exc.code
+            except (Invalid, OSError):
+                failure = "unknown"
             write_new(root / (condition["name"] + "-command.json"),
-                      {"error": completed["error"], "duration_ms": completed["duration_ms"],
-                       "stdout": completed["stdout"].decode("utf-8", errors="replace"),
-                       "stderr": completed["stderr"].decode("utf-8", errors="replace")})
-            failure = completed["error"]
+                      {"error": diagnostic(failure)["detail"] if failure else None, "duration_ms": duration,
+                       "diagnostic_code": failure, "stdout": "", "stderr": ""})
         verify_snapshots(store, plan)
         run = condition_run(store, plan, condition, failure)
         store.save(run)
         runs.append(run)
-        if any(record["result"]["status"] == "error" for record in run["records"]):
-            failure = "No job executed after an earlier condition error. Inspect the local Harbor job."
+        if execution_failed([run]):
+            failure = "not_started"
     return runs
 
 
@@ -452,6 +568,10 @@ def configure(commands):
     actions = harbor.add_subparsers(dest="harbor_action", required=True)
     command_parser = actions.add_parser("init", help="Copy a synthetic, no-key Harbor task and demo skill.")
     command_parser.add_argument("directory")
+    command_parser = actions.add_parser("readiness", help="Inspect readiness without tasks or model calls.")
+    command_parser.add_argument("experiment_id")
+    command_parser.add_argument("--approve-readiness", action="store_true",
+                                help="Allow a Docker probe and, for a Pi OAuth plan, credential resolution/refresh. No task runs.")
     command_parser = actions.add_parser("import", help="Import a prepared experiment without execution.")
     command_parser.add_argument("experiment_id")
     for action in ("plan", "run"):
@@ -475,6 +595,11 @@ def dispatch(args, store):
         shutil.copytree(FIXTURE, args.directory)
         emit({"created": str(Path(args.directory)), "note": "Synthetic scripted-oracle demo. No model quality claim."})
         return 0
+    if args.harbor_action == "readiness":
+        from .readiness import inspect_readiness
+        report = inspect_readiness(store, args.experiment_id, args.approve_readiness, run_process)
+        emit(report)
+        return 1 if any(check["status"] == "error" for check in report["checks"]) else 0
     if args.harbor_action == "import":
         runs = import_experiment(store, args.experiment_id)
     else:
@@ -490,4 +615,4 @@ def dispatch(args, store):
     emit(experiment_report(store, runs))
     if any(record["evaluation"]["status"] == "error" for run in runs for record in run["records"]):
         return 1
-    return max(check_exit(run) for run in runs[1:])
+    return max(check_exit(run) for run in (runs[1:] or runs))

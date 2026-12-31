@@ -341,6 +341,20 @@ def evaluate(case, row):
     return {"status": status, "checks": checks}
 
 
+def save_new_json(target, value):
+    """Write an owner-only JSON artifact without replacing an existing name."""
+    raw = artifact_json(value)
+    fd, temporary = tempfile.mkstemp(dir=target.parent, prefix=".write-")
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, target)
+    finally:
+        os.unlink(temporary)
+
+
 class Store:
     def __init__(self, root):
         self.root = Path(root).resolve()
@@ -362,17 +376,7 @@ class Store:
         require(path.is_dir() and not path.is_symlink(), "Run directory is not available.")
         target = path / "run.json"
         require(not target.exists() and not target.is_symlink(), "Run artifact already exists.")
-        raw = artifact_json(run)
-        fd, temporary = tempfile.mkstemp(dir=path, prefix=".write-")
-        try:
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(raw)
-                stream.flush()
-                os.fsync(stream.fileno())
-            # A hard link creates the final name without replacing an existing artifact.
-            os.link(temporary, target)
-        finally:
-            os.unlink(temporary)
+        save_new_json(target, run)
 
     def load(self, run_id):
         path = self.runs / identifier(run_id)
@@ -458,6 +462,7 @@ def counts(values, names=STATUSES):
 
 
 def summarize(run, labels):
+    from .diagnostics import for_record
     records = run["records"]
     total = len(records)
     human = counts((labels.get(r["case_id"], {}).get("verdict") or "unreviewed" for r in records), ("pass", "fail", "unreviewed"))
@@ -472,6 +477,7 @@ def summarize(run, labels):
             slice_key = (key, canonical(value))
             slices.setdefault(slice_key, []).append(record)
     return {"run_id": run["run_id"], "total_cases": total,
+            "diagnostics": [{"case_id": record["case_id"], "diagnostic": for_record(record)} for record in records],
             "automated": counts(r["evaluation"]["status"] for r in records), "human": human,
             "reviewed_denominator": human["pass"] + human["fail"],
             "failure_categories": {tag: {"count": n, "human_fail_denominator": human["fail"]} for tag, n in sorted(categories.items())},

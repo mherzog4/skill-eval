@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Selected skill comparison</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<body>
+<header><div><h1>Selected skill comparison</h1><p>Local evidence. No HTTP execution or upload.</p></div><button id="reload">Reload evidence</button></header>
+<main>
+<p id="status" role="status"></p>
+<div class="layout">
+<section class="output"><h2>Old artifact</h2><pre id="old-output"></pre><h3>Automatic checks / first failure or phase</h3><pre id="old-checks"></pre><h3>Activation observations</h3><pre id="old-activation"></pre><h3>Human outcome labels (separate)</h3><pre id="old-labels"></pre></section>
+<section class="output"><h2>New artifact</h2><pre id="new-output"></pre><h3>Automatic checks / first failure or phase</h3><pre id="new-checks"></pre><h3>Activation observations</h3><pre id="new-activation"></pre><h3>Human outcome labels (separate)</h3><pre id="new-labels"></pre></section>
+</div>
+<section><h2>Artifact/check transitions</h2><pre id="transitions"></pre><p id="warning"></p></section>
+<section><h2>Change decision (not an outcome label)</h2><pre id="decision"></pre>
+<label for="choice">Choice</label><select id="choice"><option value="defer">Defer</option><option value="adopt">Adopt</option><option value="reject">Reject</option></select>
+<label for="note">Reason for this decision</label><textarea id="note" rows="3" maxlength="8000"></textarea><button id="save">Record decision</button>
+<p>Adoption cannot turn an automatic failure or error into a pass. A recorded decision is final for this pair. Retain or export only through an explicit CLI command.</p></section>
+<details><summary>Selected snapshots, approved trials and provenance</summary><pre id="provenance"></pre></details>
+</main></body></html>

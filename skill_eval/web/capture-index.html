@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Failure capture · skill-eval</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<body>
+<header><div><a href="/">skill-eval · failure capture</a><p>Local review. No execution, upload, or automatic approval.</p></div></header>
+<main>
+<h1 id="heading">Failure preview</h1>
+<p id="warning"></p>
+<p id="notice" role="status" aria-live="polite">Loading selected evidence…</p>
+<div class="layout">
+<article><h2>Visible evidence · outputs first</h2><div id="items"></div></article>
+<aside>
+<section id="editor">
+<h2>Remove or redact before saving</h2>
+<p>Select “Remove” beside any evidence. Literal redactions apply to all retained text and the failure description. Apply changes to inspect the sanitized preview before approval.</p>
+<label for="find">Text to redact</label><textarea id="find" rows="2" autocomplete="off" spellcheck="false"></textarea>
+<label for="replacement">Replacement text</label><textarea id="replacement" rows="2" autocomplete="off" spellcheck="false">[REDACTED]</textarea>
+<label for="failure">What failed?</label><textarea id="failure" rows="5" maxlength="8000" autocomplete="off"></textarea>
+<div class="actions"><button id="preview" type="button">Apply changes and preview</button><button id="save" type="button" disabled>Approve and save draft</button></div>
+<p>Approval saves only this preview. Saved drafts are read-only and cannot pass checks or enter approved suites.</p>
+</section>
+<section id="saved" hidden><h2>Saved failure description</h2><pre id="saved-failure"></pre><h3>Source</h3><pre id="source"></pre></section>
+</aside>
+</div>
+</main>
+</body>
+</html>

@@ -54,6 +54,20 @@ def parser():
     commands = root.add_subparsers(dest="action", required=True)
     from .harbor import configure
     configure(commands)
+    from .capture import configure as configure_capture
+    configure_capture(commands)
+    from .qualification import configure as configure_qualification
+    configure_qualification(commands)
+    from .replay import configure as configure_replay
+    configure_replay(commands)
+    from .comparison import configure as configure_comparison
+    configure_comparison(commands)
+    from .suite import configure as configure_suite
+    configure_suite(commands)
+    from .repeat import configure as configure_repeat
+    configure_repeat(commands)
+    from .gate import configure as configure_gate
+    configure_gate(commands)
     demo = commands.add_parser("demo", help="Run the bundled synthetic demo. No API key is needed.")
     demo.add_argument("--prefix", default=None, help="Run ID prefix. Existing IDs are never replaced.")
     for action in ("import", "run"):
@@ -91,13 +105,37 @@ def parser():
     return root
 
 
-def main(argv=None):
+def main(argv=None, *, clock=None):
     args = parser().parse_args(argv)
     try:
         if args.action == "calibrate":
             emit(calibrate(read_json(args.humans), read_json(args.predictions), args.split))
             return 0
+        if args.action == "qualify":
+            from .qualification import dispatch as dispatch_qualification
+            return dispatch_qualification(args)
+        if args.action in ("capture", "draft"):
+            from .capture import dispatch
+            return dispatch(args)
+        if args.action in ("replay", "comparison", "suite", "repeat", "gate"):
+            from .capture import safe_path
+            safe_path(args.store)
         store = Store(args.store)
+        if args.action == "repeat":
+            from .repeat import dispatch as dispatch_repeat
+            return dispatch_repeat(args, store, clock=clock)
+        if args.action == "gate":
+            from .gate import dispatch as dispatch_gate
+            return dispatch_gate(args, store)
+        if args.action == "replay":
+            from .replay import dispatch as dispatch_replay
+            return dispatch_replay(args, store)
+        if args.action == "suite":
+            from .suite import dispatch as dispatch_suite
+            return dispatch_suite(args, store)
+        if args.action == "comparison":
+            from .comparison import dispatch as dispatch_comparison
+            return dispatch_comparison(args, store)
         if args.action == "harbor":
             from .harbor import dispatch
             return dispatch(args, store)

@@ -17,7 +17,7 @@ from skill_eval import cli, harbor, pi_oauth
 from skill_eval.core import Invalid, Store, fingerprint, read_json
 
 MODEL = "openai-codex/synthetic-model"
-TOKEN = "synthetic-access-token-0123456789"
+TOKEN = "synthetic-access-token-0123456789"  # noqa: S105 - Public synthetic test value, not a credential.
 HEADER = "synthetic-header-secret-0123456789"
 SUMMARY = {
     "ok": True, "input_tokens": 1, "output_tokens": 1, "cache_tokens": 0,
@@ -172,11 +172,11 @@ class PiOAuthTests(unittest.TestCase):
 
     def test_publish_allowlist_drops_raw_logs_and_redacts_credentials(self):
         self.enable_export()
-        allowed = ["result.json", "config.json", "lock.json", "trial/result.json",
-                   "trial/artifacts/answer.txt", "trial/artifacts/nested/output.txt",
+        allowed = ["trial/artifacts/answer.txt", "trial/artifacts/nested/output.txt"]
+        dropped = ["result.json", "config.json", "lock.json", "trial/result.json",
                    "trial/agent/pi-summary.json", "trial/agent/exit-code.txt",
-                   "trial/verifier/reward.json", "trial/verifier/checks.json"]
-        dropped = ["raw.log", "trial/agent/stdout.txt", "trial/agent/stderr.txt",
+                   "trial/verifier/reward.json", "trial/verifier/checks.json",
+                   "raw.log", "trial/agent/stdout.txt", "trial/agent/stderr.txt",
                    "trial/agent/trajectory.json", "trial/setup/stdout.txt",
                    "trial/verifier/stdout.txt", "trial/unlisted.json"]
         with pi_oauth.scoped_pi(MODEL) as handoff:
@@ -188,7 +188,7 @@ class PiOAuthTests(unittest.TestCase):
             destination = self.root / "published"
             problem = handoff.publish("candidate", destination)
             assert problem is not None
-            self.assertIn("removed", problem)
+            self.assertIn("No further conditions ran", problem)
             self.assertNotIn(TOKEN, problem)
             self.assertNotIn(HEADER, problem)
             self.assertEqual({p.relative_to(destination).as_posix()
@@ -198,10 +198,29 @@ class PiOAuthTests(unittest.TestCase):
                 self.assertEqual((destination / name).stat().st_mode & 0o777, 0o600)
             for directory in [destination, *(p for p in destination.rglob("*") if p.is_dir())]:
                 self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
-            before = (destination / "result.json").read_bytes()
+            before = (destination / allowed[0]).read_bytes()
             with self.assertRaises(Invalid):
                 handoff.publish("candidate", destination)
-            self.assertEqual((destination / "result.json").read_bytes(), before)
+            self.assertEqual((destination / allowed[0]).read_bytes(), before)
+
+    def test_publish_does_not_retain_native_provider_errors_or_private_fields(self):
+        self.enable_export()
+        plan = self.prepare("safe-native")
+        with pi_oauth.scoped_pi(MODEL) as handoff:
+            trial, native = self.trial(plan, plan["conditions"][0], handoff.jobs)
+            native["exception_info"] = {"exception_type": "AgentTimeoutError",
+                                        "exception_message": "synthetic-provider-error",
+                                        "exception_traceback": "synthetic-private-source"}
+            native["hidden_reasoning"] = "synthetic-hidden-reasoning"
+            native["config"]["agent"]["env"] = {"Authorization": "synthetic-auth-header"}
+            self.write_json(trial / "result.json", native)
+            destination = self.root / "safe-native-output"
+            self.assertIsNone(handoff.publish("baseline", destination))
+            retained = read_json(destination / trial.name / "result.json")
+            self.assertEqual(retained["exception_info"], {"exception_type": "AgentTimeoutError"})
+            raw = json.dumps(retained)
+            for secret in ("synthetic-provider-error", "synthetic-private-source", "synthetic-hidden-reasoning", "synthetic-auth-header"):
+                self.assertNotIn(secret, raw)
 
     def test_publish_rejects_symlinks_and_credential_paths(self):
         self.enable_export()
@@ -266,6 +285,27 @@ class PiOAuthTests(unittest.TestCase):
             handoff.stop_containers()
             self.assertEqual(len(calls), count)
         self.assertFalse(handoff.root.exists())
+
+    def test_cancellation_reports_only_recorded_owned_cleanup_and_termination_limits(self):
+        for recorded in (False, True):
+            with self.subTest(recorded=recorded):
+                self.enable_export()
+                stderr = io.StringIO()
+                with redirect_stderr(stderr), self.assertRaises(KeyboardInterrupt), pi_oauth.scoped_pi(MODEL) as handoff:
+                    if recorded:
+                        (handoff.root / "containers.jsonl").write_text(json.dumps({
+                            "project": "synthetic-owned", "directory": str(self.root)}) + "\n")
+                        self.export.side_effect = lambda *_args: {"error": None, "stdout": b"", "stderr": b"", "duration_ms": 1}
+                    raise KeyboardInterrupt
+                message = stderr.getvalue()
+                self.assertIn("recorded owned", message)
+                self.assertIn("SIGKILL", message)
+                self.assertIn("power loss", message)
+                if recorded:
+                    self.assertIn("confirmed for 1", message)
+                else:
+                    self.assertIn("No cleanup is confirmed", message)
+                self.assertFalse(handoff.root.exists())
 
     def test_cleanup_refuses_mismatched_ownership_and_still_removes_host_auth(self):
         self.enable_export()
@@ -333,6 +373,90 @@ class PiOAuthTests(unittest.TestCase):
         self.process.assert_not_called()
         self.runner.assert_not_called()
 
+    def test_readiness_requires_consent_for_docker_and_auth_and_runs_no_task(self):
+        plan = self.prepare("pi-readiness")
+
+        def invoke(*extra):
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                status = cli.main(["--store", str(self.store.root), "harbor", "readiness", plan["experiment_id"], *extra])
+            return status, json.loads(stdout.getvalue())
+
+        status, report = invoke()
+        self.assertEqual(status, 0)
+        self.assertEqual([check["status"] for check in report["checks"]], ["unknown", "unknown"])
+        self.export.assert_not_called()
+        self.sdk.assert_not_called()
+        self.process.assert_not_called()
+        self.enable_export()
+        self.process.side_effect = None
+        self.process.return_value = {"error": "synthetic-docker-secret", "stdout": TOKEN.encode(), "stderr": HEADER.encode(), "duration_ms": 1}
+        status, report = invoke("--approve-readiness")
+        self.assertEqual(status, 1)
+        self.assertEqual([check["status"] for check in report["checks"]], ["error", "pass"])
+        self.assertEqual(report["checks"][0]["diagnostic"]["phase"], "environment_setup")
+        self.process.assert_called_once_with(["docker", "info", "--format", "{{.ServerVersion}}"], b"", 15)
+        self.export.assert_called_once()
+        self.assertNotIn("synthetic-docker-secret", json.dumps(report))
+        self.assertFalse(any(self.store.runs.rglob("run.json")))
+        self.assertTrue(all(not root.exists() for root in self.exported))
+
+    def test_expired_handoff_never_starts_a_condition_or_extends_access(self):
+        plan = self.prepare("expired-handoff")
+
+        def export(argv, payload, timeout):
+            completed = self.fake_export(argv, payload, timeout)
+            request = read_json(Path(argv[-1]))
+            request["expires"] = 1
+            self.write_json(Path(argv[-1]), request)
+            return completed
+
+        self.export.side_effect = export
+        runs = harbor.execute(self.store, plan)
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            cli.main(["--store", str(self.store.root), "report", runs[0]["run_id"]])
+        diagnostic = json.loads(stdout.getvalue())["diagnostics"][0]["diagnostic"]
+        self.assertEqual(diagnostic["category"], "access_expired")
+        self.assertIn("fresh approved attempt", diagnostic["next_step"])
+        self.export.assert_called_once()
+        self.process.assert_not_called()
+        self.assertTrue(all(not root.exists() for root in self.exported))
+
+    def test_cli_records_failed_access_after_a_completed_condition_without_raw_errors(self):
+        self.enable_export()
+        plan = self.prepare("access-failure")
+        original_export = self.fake_export
+        exports = []
+
+        def export(argv, payload, timeout):
+            exports.append(argv)
+            if len(exports) == 2:
+                return {"error": "synthetic-provider-secret", "stdout": TOKEN.encode(), "stderr": HEADER.encode(), "duration_ms": 1}
+            return original_export(argv, payload, timeout)
+
+        def process(argv, payload, timeout, *, env, graceful):
+            condition = plan["conditions"][0]
+            self.trial(plan, condition, Path(argv[argv.index("--jobs-dir") + 1]))
+            return {"error": None, "stdout": b"", "stderr": b"", "duration_ms": 1}
+
+        self.export.side_effect = export
+        self.process.side_effect = process
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            runs = harbor.execute(self.store, plan)
+            status = cli.main(["--store", str(self.store.root), "report", runs[1]["run_id"]])
+        self.assertEqual(status, 0, stderr.getvalue())
+        report = json.loads(stdout.getvalue())
+        self.assertEqual(report["diagnostics"][0]["diagnostic"]["category"], "access_unavailable")
+        self.assertEqual([run["records"][0]["evaluation"]["status"] for run in runs], ["pass", "error"])
+        self.process.assert_called_once()
+        self.assertTrue(all(not root.exists() for root in self.exported))
+        for path in self.store.root.rglob("*.json"):
+            self.assertNotIn("synthetic-provider-secret", path.read_text())
+            self.assertNotIn(TOKEN, path.read_text())
+            self.assertNotIn(HEADER, path.read_text())
+
     def test_synthetic_execute_and_import_metadata_round_trip(self):
         self.enable_export()
         for method in ("execute", "import"):
@@ -390,6 +514,21 @@ class PiOAuthTests(unittest.TestCase):
                 self.assertFalse(any(p.name == "stdout.txt" for p in root.rglob("*")))
         self.runner.assert_not_called()
 
+    def test_sanitizing_invalid_native_metadata_cannot_create_a_pass(self):
+        self.enable_export()
+        plan = self.prepare("invalid-native")
+
+        def process(argv, payload, timeout, *, env, graceful):
+            condition = next(c for c in plan["conditions"] if "--job-name=" + c["name"] in argv)
+            trial, native = self.trial(plan, condition, Path(argv[argv.index("--jobs-dir") + 1]))
+            native["agent_info"] = []
+            self.write_json(trial / "result.json", native)
+            return {"error": None, "stdout": b"", "stderr": b"", "duration_ms": 1}
+
+        self.process.side_effect = process
+        runs = harbor.execute(self.store, plan)
+        self.assertEqual([run["records"][0]["evaluation"]["status"] for run in runs], ["error", "error"])
+
     def test_import_rejects_unfinished_private_or_invalid_sdk_metadata(self):
         self.assertEqual(harbor.pi_summary({"agent_result": {"metadata": {"pi": copy.deepcopy(SUMMARY)}}}), SUMMARY)
         for key, value in (("ok", False), ("stop_reason", "error"), ("thinking", "high"),
@@ -399,6 +538,25 @@ class PiOAuthTests(unittest.TestCase):
             changed = {**copy.deepcopy(SUMMARY), key: value}
             with self.subTest(key=key), self.assertRaises(Invalid):
                 harbor.pi_summary({"agent_result": {"metadata": {"pi": changed}}})
+
+    @unittest.skipUnless(shutil.which("node"), "Node is unavailable")
+    def test_expired_session_records_safe_code_without_sdk_or_provider_calls(self):
+        sdk = self.root / "fake-sdk.mjs"
+        sdk.write_text('throw new Error("synthetic-provider-secret");\n', encoding="utf-8")
+        request = self.root / "request.json"
+        self.write_json(request, {"model": MODEL, "expires": 1, "auth": {"apiKey": TOKEN}})
+        summary = self.root / "summary.json"
+        completed = subprocess.run(
+            [str(shutil.which("node")), str(pi_oauth.RUNTIME / "session.mjs"),
+             str(request), str(self.root / "unused.txt"), "-", str(summary)],
+            cwd=self.root, env={"SKILL_EVAL_PI_SDK": str(sdk)}, capture_output=True, timeout=10, check=False)
+        self.assertEqual(completed.returncode, 1)
+        self.assertEqual(read_json(summary)["failure_code"], "access_expired")
+        self.assertFalse(request.exists())
+        self.assertEqual((completed.stdout, completed.stderr), (b"", b""))
+        self.assertNotIn(TOKEN, summary.read_text())
+        self.assertNotIn("synthetic-provider-secret", summary.read_text())
+        self.export.assert_not_called()
 
     @unittest.skipUnless(shutil.which("node"), "Node is unavailable")
     def test_session_uses_only_fake_sdk_and_writes_bounded_summary(self):

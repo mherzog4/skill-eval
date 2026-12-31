@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Qualify captured case · skill-eval</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<body>
+<header><div><a href="/">skill-eval · private qualification</a><p>No execution, upload, skill rewrite, or automatic approval.</p></div></header>
+<main>
+<h1 id="heading">Qualify captured case</h1>
+<p id="notice" role="status" aria-live="polite">Loading…</p>
+<p>Read the captured task. Define its intended outcome. Select a broken result and an existing deterministic outcome check. Supply a correct result. Tool presence or skill loading alone is not an outcome.</p>
+<div class="layout">
+<article><h2>Captured evidence</h2><div id="items"></div><h2>Qualification evidence</h2><pre id="evidence"></pre><h2>Human approval</h2><pre id="approval"></pre></article>
+<aside>
+<section id="editor">
+<h2>Propose a case</h2>
+<label for="task">Captured user task</label><select id="task"></select>
+<label for="broken">Captured broken result</label><select id="broken"></select>
+<label for="outcome">Intended task outcome</label><textarea id="outcome" rows="4" maxlength="8000"></textarea>
+<label for="check">Deterministic check (JSON)</label><textarea id="check" rows="6" spellcheck="false"></textarea>
+<p>Use contains, not_contains, json_equals, or harbor_reward from the existing check format. No code or LLM judges.</p>
+<label for="correct">Correct result (JSON)</label><textarea id="correct" rows="8" spellcheck="false"></textarea>
+<button id="propose" type="button">Evaluate proposal</button>
+<h2>Explicit human approval</h2>
+<p>Only broken fail + correct pass can qualify. Evaluation is not human approval. Any new proposal clears approval.</p>
+<label><input id="confirm" type="checkbox"> I checked the selected user task, intended outcome, correct result, and check. They express the required task outcome, not a skill self-claim.</label>
+<label for="note">Human approval note</label><textarea id="note" rows="4" maxlength="8000"></textarea>
+<button id="approve" type="button" disabled>Approve qualified case</button>
+<button id="reload" type="button">Reload saved state</button>
+</section>
+</aside>
+</div>
+</main>
+</body>
+</html>
