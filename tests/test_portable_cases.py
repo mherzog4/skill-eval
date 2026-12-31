@@ -3,9 +3,10 @@
 import json
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from skill_eval.core import fingerprint
-from tests import test_gate
+from tests import test_discovery, test_gate
 
 
 class PortableCaseTests(unittest.TestCase):
@@ -145,26 +146,23 @@ class PortableCaseTests(unittest.TestCase):
         self.cli("qualify", "show", "case-1", expected=2)
 
     def test_discovery_retention_preserves_null_baseline_skill(self):
-        path, spec = self.base_selection()
-        skill = Path(spec["skill"])
-        (skill / "SKILL.md").write_text("---\nname: synthetic-skill\ndescription: Synthetic task.\n---\nSynthetic body.")
-        spec.update(agent="pi", model="openai-codex/synthetic", pi_oauth=True,
-                    discovery={"mode": "baseline", "control": "relevant", "name": "synthetic-skill"}, skill=None)
-        for side in ("old", "new"):
-            if side == "new":
-                spec["skill"] = str(skill)
-                spec["discovery"]["mode"] = "natural"
-            path.write_text(json.dumps(spec))
-            ready = self.cli("replay", "readiness", "case-1", path)
-            self.cli("replay", "plan", "case-1", path, "--name", side, "--expect-readiness", ready["readiness_sha256"])
-        pair = self.cli("comparison", "plan", "old", "new", "--name", "change")
-        old = self.cli("replay", "show", "old")
-        sha = pair["pair_sha256"]
-        status, out, err = self.run_pair(pair, old, "ok", "--trust-plan", sha, "--approve-cost", sha)
-        self.assertEqual(status, 1, out + err)
-        view = self.cli("comparison", "show", "change")
-        view = self.cli("comparison", "decide", "change", "--expect-state", view["state_sha256"],
-                        "--choice", "defer", "--note", "Retain synthetic discovery failure.")
-        kept = self.cli("comparison", "retain", "change", "--suite", "discovery", "--expect-state", view["state_sha256"])
+        guard = patch("skill_eval.pi_oauth.sdk_path", side_effect=AssertionError("Portable tests must not enter installed Pi setup."))
+        guard.start()
+        self.addCleanup(guard.stop)
+        fixture = test_discovery.DiscoveryTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.controls()
+        schedule = fixture.schedule("positive", "negative")
+        status, out, err = fixture.run_schedule(schedule)
+        self.assertEqual(status, 0, out + err)
+        result = json.loads(out)
+        self.assertEqual(result["counts"]["pass"], 8)
+        slots = schedule["schedule"][:2]
+        view = fixture.cli("comparison", "plan", *(slot["selection"]["plan_id"] for slot in slots), "--name", "retained-discovery")
+        self.assertTrue(all(item["evaluation"]["status"] == "pass" for item in view["artifacts"].values()))
+        view = fixture.cli("comparison", "decide", "retained-discovery", "--expect-state", view["state_sha256"],
+                           "--choice", "defer", "--note", "Retain synthetic discovery evidence.")
+        kept = fixture.cli("comparison", "retain", "retained-discovery", "--suite", "discovery", "--expect-state", view["state_sha256"])
         self.assertIsNone(kept["provenance"]["skills"]["old"])
         self.assertEqual(kept["provenance"]["skills"]["new"]["snapshot_sha256"], view["new"]["skill"]["snapshot_sha256"])
