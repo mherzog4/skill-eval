@@ -174,9 +174,10 @@ class QualificationHttpTests(unittest.TestCase):
         self.token = initial["token"]
         state = initial["qualification"]
         body = {"revision": state["revision"], "state_sha256": state["state_sha256"], "proposal": self.proposal()}
-        for headers in ({}, {"Content-Type": "application/json", "Origin": "https://attacker.invalid", "X-Review-Token": self.token},
-                        {"Content-Type": "application/json", "Origin": self.origin, "X-Review-Token": "wrong"}):
-            self.assertEqual(self.post("/api/qualification/propose", body, headers)[0], 403)
+        for route in ("/api/qualification/propose", "/api/qualification/propose-text"):
+            for headers in ({}, {"Content-Type": "application/json", "Origin": "https://attacker.invalid", "X-Review-Token": self.token},
+                            {"Content-Type": "application/json", "Origin": self.origin, "X-Review-Token": "wrong"}):
+                self.assertEqual(self.post(route, body, headers)[0], 403)
         response = self.post("/api/qualification/propose", body)
         self.assertEqual(response[0], 200)
         state = response[2]["qualification"]
@@ -195,6 +196,39 @@ class QualificationHttpTests(unittest.TestCase):
         self.assertIn("/api/qualification/propose", script)
         self.assertIn("/api/qualification/approve", script)
         self.assertEqual(self.cli("qualify", "show", "case-1"), response[2]["qualification"])
+
+        # Browser editors transport JSON as strings; the dictionary API above stays unchanged.
+        state = response[2]["qualification"]
+        numbers = {"large": 9007199254740993, "negative": -9007199254740993,
+                   "fraction": 1.2345678901234567, "negative_zero": -0.0,
+                   "small": 5e-324, "large_float": 1e300, "integer_float": 1.0}
+        check = {"id": "exact", "kind": "json_equals", "path": [], "value": numbers}
+        correct = {"case_id": "case-1", "status": "ok", "output": json.dumps(numbers), "metadata": numbers}
+        spec = self.proposal(check=json.dumps(check), correct_result=json.dumps(correct))
+        body = {"revision": state["revision"], "state_sha256": state["state_sha256"], "proposal": spec}
+        status, _, data = self.post("/api/qualification/propose-text", body)
+        self.assertEqual(status, 200)
+        state = data["qualification"]
+        self.assertEqual(state["status"], "awaiting_approval")
+        self.assertEqual(state["proposal"]["spec"], self.proposal(check=check, correct_result=correct))
+        for key, value in (("check", check), ("correct_result", correct), ("evidence", state["evidence"])):
+            self.assertEqual(data["display"][key], json.dumps(value, indent=2, ensure_ascii=True))
+        self.assertEqual(self.post("/api/qualification/propose-text", body)[0], 409)
+        status, _, data = self.post("/api/qualification/approve", {
+            "revision": state["revision"], "state_sha256": state["state_sha256"], "approve": True, "note": "Checked exact numeric criteria and fixture."})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["qualification"]["status"], "qualified")
+        self.assertEqual(data["display"]["approval"], json.dumps(data["qualification"]["approval"], indent=2, ensure_ascii=True))
+        self.assertEqual(self.request("GET", "/api/qualification")[2]["display"], data["display"])
+        self.assertEqual(self.cli("qualify", "show", "case-1"), data["qualification"])
+        state = data["qualification"]
+        for field in ("check", "correct_result"):
+            for invalid in ('{"malformed":', '{"duplicate":1,"duplicate":2}', 'NaN', '1e999', {}, " " * 65537):
+                with self.subTest(field=field, invalid=repr(invalid)[:80]):
+                    body = {"revision": state["revision"], "state_sha256": state["state_sha256"],
+                            "proposal": {**spec, field: invalid}}
+                    self.assertEqual(self.post("/api/qualification/propose-text", body)[0], 400)
+                    self.assertEqual(self.request("GET", "/api/qualification")[2]["qualification"], state)
 
 
 if __name__ == "__main__":

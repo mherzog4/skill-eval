@@ -179,10 +179,26 @@ class QualificationReview:
         self.cases.load(draft_id)
 
     def view(self):
-        return {"draft": self.cases.drafts.load(self.draft_id), "qualification": self.cases.load(self.draft_id)}
+        from .review import display_text
+
+        value = self.cases.load(self.draft_id)
+        spec = (value["proposal"] or {}).get("spec", {})
+        display = {"check": display_text(spec.get("check", {"id": "outcome", "kind": "contains", "text": ""})),
+                   "correct_result": display_text(spec.get("correct_result", {"case_id": self.draft_id, "status": "ok", "output": ""})),
+                   "evidence": display_text(value["evidence"]), "approval": display_text(value["approval"])}
+        return {"draft": self.cases.drafts.load(self.draft_id), "qualification": value, "display": display}
 
     def update(self, route, body):
         action = route.rsplit("/", 1)[-1]
+        if action == "propose-text":
+            shape(body, ("revision", "state_sha256", "proposal"))
+            spec = body["proposal"]
+            shape(spec, ("task_id", "broken_item_id", "outcome", "check", "correct_result"))
+            # Parse editor text only in Python, before browser numbers can round.
+            body = {**body, "proposal": {**spec,
+                    "check": parse_json(text(spec["check"], "check JSON", 65536)),
+                    "correct_result": parse_json(text(spec["correct_result"], "correct result JSON", 65536))}}
+            action = "propose"
         self.cases.update(self.draft_id, action, body)
         return self.view()
 
