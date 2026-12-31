@@ -209,7 +209,7 @@ state, revision, `state_sha256`, status, and `gate_eligible`.
 `validate(saved_state, draft)` verifies fixture/check hashes and schema versions,
 the evaluator version/source hash, recomputed evidence, and bound human approval.
 Only qualified state is gate-eligible; this does not run a gate or retain a suite.
-Replay uses this boundary below; retention is not implemented. Existing
+Replay and retained suites use this boundary below. Existing
 run/check/label formats are unchanged. A core evaluator source change fails closed
 on old state.
 
@@ -309,6 +309,104 @@ Source edits do not change copied snapshots. Local hashes are not signatures or
 protection against malicious code with the same user's permissions. Execution
 needs both trust and cost consent for the same immutable plan hash. Real Docker
 and model execution remain separately opt-in and were not validated for replay.
+
+## Compare selected old/new replay artifacts and retain a regression case
+
+First capture and qualify one case as shown above. Prepare two replay plans with
+**the same approved task, check, input files, source, environment, agent, model,
+and timeout**. Select the old skill directory in one selection file and the new
+skill directory in the other. The skills are copied, not edited. Use separate
+readiness hashes and new plan IDs, for example `old-skill` and `new-skill`.
+No evaluation project is needed. Planning and review do not execute commands.
+
+```sh
+uv run --locked skill-eval comparison plan old-skill new-skill --name change-1
+uv run --locked skill-eval comparison show change-1 --port 8765
+# Inspect the two skill snapshots, task/check, settings and pair_sha256.
+# Stop the server. These two approvals bind to the exact pair, not source paths.
+uv run --locked skill-eval comparison run change-1 \
+  --trust-plan PAIR_SHA256 --approve-cost PAIR_SHA256
+uv run --locked skill-eval comparison show change-1 --port 8765
+```
+
+The pair has exactly two trials: one per selected replay plan, no implicit
+baseline or retry. Both plans must be unexecuted for `comparison run`. If the
+selected replay plans already have results, `comparison show` compares those
+artifacts without another trial. A partially executed pair cannot be restarted;
+inspect its results before preparing fresh plans and approvals. A durable
+single-use claim also prevents restarting a pair after an interrupted command.
+Do not execute the same replay plan separately while a pair is running.
+
+CLI JSON and the browser show old/new artifacts first, automatic check
+transitions, the first failed criterion or runtime phase, activation observations,
+and provenance. Missing skill-read evidence is **unknown**, not proof of use or
+non-use. Reads do not prove that a skill caused an outcome. Incompatible plans
+are rejected with an explanation. The existing `compare BEFORE_RUN AFTER_RUN`
+command excludes changed case fingerprints and lists missing cases. Comparisons
+use `core.compare`, not a new evaluator. Single-trial evidence is limited, not a
+statistical or causal guarantee, production estimate, or human pilot.
+
+Record a separate change decision in the browser, or through the CLI:
+
+```sh
+uv run --locked skill-eval comparison show change-1
+# Copy the current state_sha256; a changed human label also makes this stale.
+uv run --locked skill-eval comparison decide change-1 \
+  --expect-state STATE_SHA256 --choice reject --note 'Keep this failure for regression checks.'
+# Inspect the NEW state_sha256 after the decision.
+uv run --locked skill-eval comparison retain change-1 \
+  --expect-state NEW_STATE_SHA256 --suite selected-regression
+uv run --locked skill-eval suite show selected-regression
+```
+
+Choices are `adopt`, `reject`, or `defer`. Each pair permits one final recorded
+decision, only after both results exist. Decision notes are required. Decisions,
+human outcome labels, and automatic results remain separate. Adopting never
+converts a failure or error to a pass. Browser reload restores the decision;
+stale saves are rejected. HTTP permits only passive review and a decision save,
+not execution, retention, or export.
+
+A retained suite contains one approved case version. Its private local directory
+is `suites/NAME/`: `suite.json`, `seal.json`, and `context/RELATIVE_FILES`. It
+preserves the approved expectation, broken/correct fixtures, qualification and
+approval evidence, sanitized capture, context hashes and executable bits, and
+old/new plan/run/skill provenance. Context names are normalized relative paths;
+exported context contains no host source paths. Selected visible text can still
+contain sensitive data: inspect it before export. Directories/files are
+owner-only. Context is limited to 32 files and 2 MiB; JSON to 16 MiB. No archive
+format, upload, installed-skill scan, or automatic export is used.
+
+```sh
+# Copy suite_sha256 from suite show. Export only the selected suite.
+uv run --locked skill-eval suite export selected-regression ./local-case \
+  --expect-suite SUITE_SHA256
+uv run --locked skill-eval --store ./another-private-store suite import ./local-case \
+  --name imported-case --expect-suite SUITE_SHA256
+uv run --locked skill-eval --store ./another-private-store suite rebind imported-case ./equal-context \
+  --expect-suite SUITE_SHA256
+```
+
+Rebind checks equal relative names, bytes, and executable flags and returns a
+local file mapping. It does not execute, install a draft into another store, or
+grant execution consent. New replay planning and approvals are still required;
+this is reconstructed context, not historical replay. Mutated files/checks,
+qualification/evaluator drift, or changed seals fail closed. Changes need a new
+case version and affected approvals. Hashes are not signatures against a malicious
+local owner. Import preserves the case version and immutable provenance, not
+historical access to a model or environment.
+
+Follow-up interfaces: `comparison.prepare(store, old_id, new_id, name)`,
+`load_pair(store, name)`, and `ComparisonReview.view()` expose the bounded pair
+for #5. `suite.load(store, name)` and `read_bundle(directory)` validate a retained
+case and its context for a later #8 selected-suite gate; `suite_sha256` and
+`case.version_sha256` identify the selection. No repeated-trial budget, natural
+failure discovery, or CI suite gate is implemented here.
+
+Synthetic technical checks only:
+`uv run --locked python -m unittest tests.test_comparison.ComparisonTests` and
+`uv run --locked --group browser python -m tests.browser_comparison` (local Chrome).
+They use real bounded fake-Harbor subprocesses and loopback browser traffic,
+not Docker, models, private histories, or authentication.
 
 ## Skill benchmarks with Harbor
 

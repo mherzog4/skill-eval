@@ -60,6 +60,10 @@ def parser():
     configure_qualification(commands)
     from .replay import configure as configure_replay
     configure_replay(commands)
+    from .comparison import configure as configure_comparison
+    configure_comparison(commands)
+    from .suite import configure as configure_suite
+    configure_suite(commands)
     demo = commands.add_parser("demo", help="Run the bundled synthetic demo. No API key is needed.")
     demo.add_argument("--prefix", default=None, help="Run ID prefix. Existing IDs are never replaced.")
     for action in ("import", "run"):
@@ -109,13 +113,19 @@ def main(argv=None):
         if args.action in ("capture", "draft"):
             from .capture import dispatch
             return dispatch(args)
-        if args.action == "replay":
+        if args.action in ("replay", "comparison", "suite"):
             from .capture import safe_path
             safe_path(args.store)
         store = Store(args.store)
         if args.action == "replay":
             from .replay import dispatch as dispatch_replay
             return dispatch_replay(args, store)
+        if args.action == "suite":
+            from .suite import dispatch as dispatch_suite
+            return dispatch_suite(args, store)
+        if args.action == "comparison":
+            from .comparison import dispatch as dispatch_comparison
+            return dispatch_comparison(args, store)
         if args.action == "harbor":
             from .harbor import dispatch
             return dispatch(args, store)
