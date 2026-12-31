@@ -143,7 +143,8 @@ def report(store, name):
             selected = pair[key]
             run_path = store.runs / selected["run_id"] / "run.json"
             evaluation = None
-            evidence[side] = {"plan_sha256": selected["plan_sha256"], "run_id": selected["run_id"], "run_sha256": None}
+            evidence[side] = {"plan_sha256": selected["plan_sha256"], "run_id": selected["run_id"], "run_sha256": None,
+                              "status": "unrecorded"}
             if run_path.exists():
                 run = store.load(selected["run_id"])
                 require(run["metadata"].get("replay_plan_sha256") == selected["plan_sha256"] and
@@ -151,6 +152,7 @@ def report(store, name):
                 evaluation = run["records"][0]["evaluation"]
                 runtime |= run["records"][0]["result"]["status"] == "error" or evaluation["status"] == "error"
                 evidence[side]["run_sha256"] = fingerprint(run)
+                evidence[side]["status"] = "recorded"
             evaluations.append(evaluation)
         left, right = evaluations
         criteria = []
@@ -229,5 +231,6 @@ def dispatch(args, store):
                       {"pair_sha256": digest, "trust_plan_sha256": digest, "approve_cost_sha256": digest, "approved_at": now()})
         for view in views:
             load(store, args.name)
-            harbor.execute(store, view["plan"])
+            if harbor.execution_failed(harbor.execute(store, view["plan"])):
+                return emit_report(report(store, args.name))
     return emit_report(report(store, args.name))

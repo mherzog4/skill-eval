@@ -26,6 +26,7 @@ from .core import (
     read_json,
     require,
     result,
+    save_new_json,
     shape,
     skill_snapshot,
     summarize,
@@ -485,6 +486,11 @@ def import_experiment(store, experiment_id):
     return runs
 
 
+def execution_failed(runs):
+    return any(record["result"]["status"] == "error" or record["evaluation"]["status"] == "error"
+               for run in runs for record in run["records"])
+
+
 def execute(store, plan, *, repeat_id=None, deadline=None, clock=time.monotonic):
     require(plan.get("repeat_id") == repeat_id, "Scheduled replay execution requires its repeat scheduler; no standalone run or retry.")
 
@@ -493,6 +499,7 @@ def execute(store, plan, *, repeat_id=None, deadline=None, clock=time.monotonic)
         require(seconds > 0, "Total execution budget exhausted.")
         return seconds
 
+    require(load_plan(store, plan["experiment_id"]) == plan, "Execution requires the unchanged stored plan.")
     if "replay" in plan:
         from .replay import load_plan as load_replay_plan
         require(load_replay_plan(store, plan["experiment_id"])["plan"] == plan,
@@ -502,6 +509,11 @@ def execute(store, plan, *, repeat_id=None, deadline=None, clock=time.monotonic)
     root = experiment_dir(store, plan["experiment_id"])
     for condition in plan["conditions"]:
         require(not local_file(store.runs / condition["run_id"], "run.json").exists(), "Experiment already has imported runs.")
+    # Permanent claim: interruption must never make an approved trial available again.
+    try:
+        save_new_json(root / "execution.json", {"plan_sha256": fingerprint(plan), "claimed_at": now()})
+    except FileExistsError as exc:
+        raise Invalid("Experiment execution already claimed. No retry or concurrent start is permitted.") from exc
     for condition in plan["conditions"]:
         if failure is None:
             duration = 0
@@ -535,7 +547,7 @@ def execute(store, plan, *, repeat_id=None, deadline=None, clock=time.monotonic)
         run = condition_run(store, plan, condition, failure)
         store.save(run)
         runs.append(run)
-        if any(record["result"]["status"] == "error" for record in run["records"]):
+        if execution_failed([run]):
             failure = "not_started"
     return runs
 

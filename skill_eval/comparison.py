@@ -221,7 +221,8 @@ def dispatch(args, store):
         print("CAUTION: This exact pair executes trusted Harbor/Docker and skill code. Selected models can spend money.", file=sys.stderr)
         for view in views:
             load_pair(store, args.name)
-            harbor.execute(store, view["plan"])
+            if harbor.execution_failed(harbor.execute(store, view["plan"])):
+                break
         value = review.view()
     elif action == "decide":
         value = review.update("/api/comparison/decision", {"state_sha256": args.expect_state, "choice": args.choice, "note": args.note})
@@ -229,4 +230,5 @@ def dispatch(args, store):
         from .suite import retain
         value = retain(store, review, args.suite, args.expect_state)
     emit(value)
-    return 1 if action == "run" and any(item["evaluation"]["status"] != "pass" for item in value["artifacts"].values()) else 0
+    return 1 if action == "run" and any(item["status"] != "recorded" or item["evaluation"]["status"] != "pass"
+                                      for item in value["artifacts"].values()) else 0

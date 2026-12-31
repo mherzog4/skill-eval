@@ -72,6 +72,9 @@ class ComparisonTests(unittest.TestCase):
     def run_pair(self, pair, old, mode="ok", *consents):
         self.execute(old)  # Write the existing executable fake; no consent means no execution.
         fake = self.directory / "fake_harbor.py"
+        if mode == "new-native-error":
+            fake.write_text(fake.read_text().replace("if mode == 'native-error':",
+                                                    "if mode == 'new-native-error' and root.parent.name == 'new':"))
         out, err = io.StringIO(), io.StringIO()
         with patch("skill_eval.harbor.HARBOR_ARGV", [sys.executable, str(fake), "wrong answer", mode, str(self.directory / "calls.jsonl")]), redirect_stdout(out), redirect_stderr(err):
             status = cli.main(["--store", str(self.store), "comparison", "run", pair["comparison_id"], *consents])
@@ -92,7 +95,7 @@ class ComparisonTests(unittest.TestCase):
             self.assertEqual(status, 2)
             self.assertFalse((self.directory / "calls.jsonl").exists())
         sha = pair["pair_sha256"]
-        status, out, error = self.run_pair(pair, old, "native-error", "--trust-plan", sha, "--approve-cost", sha)
+        status, out, error = self.run_pair(pair, old, "new-native-error", "--trust-plan", sha, "--approve-cost", sha)
         self.assertEqual(status, 1, out + error)
         view = json.loads(out)
         self.assertEqual(view["artifacts"]["new"]["runtime"]["phase"], "agent_execution")
