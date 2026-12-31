@@ -1,0 +1,22 @@
+name: Synthetic gate example (manual only)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.8.4"
+      - run: uv sync --locked
+      # Assert pass and intentional regression. No models or Docker.
+      - run: uv run --locked python -m unittest tests.test_gate.GateTests -v

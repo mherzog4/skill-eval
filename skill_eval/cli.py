@@ -66,6 +66,8 @@ def parser():
     configure_suite(commands)
     from .repeat import configure as configure_repeat
     configure_repeat(commands)
+    from .gate import configure as configure_gate
+    configure_gate(commands)
     demo = commands.add_parser("demo", help="Run the bundled synthetic demo. No API key is needed.")
     demo.add_argument("--prefix", default=None, help="Run ID prefix. Existing IDs are never replaced.")
     for action in ("import", "run"):
@@ -115,13 +117,16 @@ def main(argv=None, *, clock=None):
         if args.action in ("capture", "draft"):
             from .capture import dispatch
             return dispatch(args)
-        if args.action in ("replay", "comparison", "suite", "repeat"):
+        if args.action in ("replay", "comparison", "suite", "repeat", "gate"):
             from .capture import safe_path
             safe_path(args.store)
         store = Store(args.store)
         if args.action == "repeat":
             from .repeat import dispatch as dispatch_repeat
             return dispatch_repeat(args, store, clock=clock)
+        if args.action == "gate":
+            from .gate import dispatch as dispatch_gate
+            return dispatch_gate(args, store)
         if args.action == "replay":
             from .replay import dispatch as dispatch_replay
             return dispatch_replay(args, store)

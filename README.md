@@ -398,10 +398,10 @@ historical access to a model or environment.
 
 Follow-up interfaces: `comparison.prepare(store, old_id, new_id, name)`,
 `load_pair(store, name)`, and `ComparisonReview.view()` expose the bounded pair
-for repeated schedules. `suite.load(store, name)` and `read_bundle(directory)` validate a retained
-case and its context for a later #8 selected-suite gate; `suite_sha256` and
-`case.version_sha256` identify the selection. Natural failure discovery and a CI
-suite gate are not implemented here.
+for repeated schedules. `suite.load(store, name)` and `read_bundle(directory)`
+validate a retained case and its context for the selected-suite gate below;
+`suite_sha256` and `case.version_sha256` identify the selection. Natural skill
+discovery and its separate diagnostic mode are described below.
 
 Synthetic technical checks only:
 `uv run --locked python -m unittest tests.test_comparison.ComparisonTests` and
@@ -473,8 +473,8 @@ descriptive only: no confidence, causal, production, 100x, or human-pilot claim.
 Passive interfaces: `repeat.load_plan(store, name)` and `RepeatReview.view()`.
 `repeat.execute(..., clock=time.monotonic)` and `cli.main(..., clock=...)` provide
 the minimal clock seam for synthetic acceptance. Scheduling accepts explicit
-pairs only. Installed relevant/irrelevant controls use these same pairs and the same
-executor, as described below. No CI gate is included.
+pairs only. Installed relevant/irrelevant controls use these same pairs and the
+same executor, as described below. The separate suite gate is also described below.
 
 Synthetic checks (no real auth, Pi SDK, Docker, model calls, or uploads):
 `uv run --locked python -m unittest tests.test_repeat.RepeatTests` and
@@ -577,6 +577,116 @@ The Chrome check covers plan → bounded fake execution → report reload, both 
 separate natural/forced labels, unknown observations, outcome separation, read-only
 HTTP and mobile layout. This is technical validation only. No real authentication,
 Harbor/Docker/model trial, effectiveness, 100x, or human-pilot claim is established.
+
+## Gate an explicitly selected approved regression suite
+
+The gate is CLI-only. It uses retained suites and the existing replay, matching,
+execution, and deterministic check contracts. It makes one **fresh control and
+candidate pair** per case, not a candidate-only comparison or an implicit prior
+baseline. Both skills and the exact gate plan need new execution approval.
+The retained case must have the identical current approved qualification in the
+same private store. A portable suite import alone does not install or approve a
+local draft; this gate does not restore those records or rewrite approvals.
+
+Synthetic selection example, `gate-selection.json`:
+
+```json
+{
+  "suites": [{"name": "selected-regression", "suite_sha256": "SUITE_SHA256"}],
+  "control": "./synthetic-control",
+  "candidate": "./synthetic-candidate",
+  "agent": "nop",
+  "model": null,
+  "job_timeout": 10
+}
+```
+
+Both selected directories need `SKILL.md`. `nop` is an offline diagnostic agent,
+not an answer generator. For real execution, the existing guest Pi setup requires
+`agent: "pi"`, `pi_oauth: true`, and an explicit `openai-codex/MODEL` identifier.
+Pi 1.7.0 runs inside Harbor 0.18.0, not on the host. Its model client **and task
+tools have public network access**; the verifier has no network. The replay image
+is pinned to `python:3.11.14-slim-bookworm`, not an image digest. Selected model
+identifiers do not prove provider-side version immutability or availability.
+Source (`real`/`synthetic`) is inherited from the retained case as a declaration,
+not independent verification. Context is reconstructed, not historical replay.
+
+```sh
+uv run --locked skill-eval gate plan gate-selection.json --name release-1
+uv run --locked skill-eval gate show release-1
+# Inspect each entry: case version, criteria, skill hashes, agent/model,
+# environment, network policy, trial deadline, and control/candidate plan IDs.
+# Use replay show PLAN_ID to inspect full snapshots, task/check and commands.
+uv run --locked skill-eval gate run release-1 \
+  --trust-plan PLAN_SHA256 --approve-cost PLAN_SHA256
+uv run --locked skill-eval gate report release-1
+```
+
+`plan` and `show` are passive and return JSON. The gate permits 1–8 distinct
+approved case IDs and exactly two sequential trials per case. Each Harbor process
+has a selected deadline greater than zero and at most 300 seconds. The plan lists
+`trials` and `max_process_seconds` (the sum of process deadlines). Pi may also
+need up to 10 seconds of shutdown grace per process. Setup, auth handoff, image
+builds outside the process, and local file validation are not a total wall-clock
+SLA. There is **no token or dollar cap**. Cost consent approves the selected
+model execution, not a guaranteed price. No retries or additional trials occur.
+An interrupted gate is single-use; inspect its report and prepare a new plan.
+Do not run its replay plans or comparison pairs separately or concurrently.
+
+`run` and `report` emit concise JSON to stdout and a human summary to stderr.
+Reports contain case/version, criterion transitions, and compatible pair/plan/run
+hashes. They exclude raw task, skill, output, fixture, transcript, reasoning,
+review-note, and runtime-log contents. Exit codes:
+
+- `0`: every selected control and candidate criterion passed.
+- `1`: regression (`control pass -> candidate fail`) or a runtime error. Separate
+  case statuses and counts distinguish them; runtime errors are not regressions.
+- `3`: insufficient coverage, including missing results, an unapproved gate,
+  unchecked evidence, or a failed control. Candidate success alone cannot pass.
+- `2`: invalid input, incompatible or tampered evidence, changed qualification,
+  unsupported replay, or stale/missing consent. An error goes to stderr; no valid
+  report is issued. `130` means interrupted execution.
+
+A changed input/check/version, missing control, or non-replayable case never
+silently passes. Reports recompute check validity from saved runs. Gate planning
+reads retained immutable context bytes, not historical absolute host paths.
+Hashes detect drift; they are not signatures against a malicious local owner.
+Human labels, check approvals, and separate adoption decisions are never changed.
+
+### Synthetic gate CI example and publication policy
+
+Run the bounded local demonstrations (pass, regression, runtime and coverage):
+
+```sh
+uv run --locked python -m unittest tests.test_gate.GateTests -v
+```
+
+These use only generated synthetic fixtures and a real bounded fake Harbor
+subprocess. No Harbor installation, Docker, model, auth exporter, or benchmark
+network access is used. The normal unit CI runs these tests. The optional
+`.github/workflows/gate-example.yml` runs the same fixed synthetic tests with
+**manual dispatch only**, a hosted runner, a five-minute job timeout,
+`contents: read`, and checkout credentials disabled. It has no selectable refs,
+commands or downloads, and no model credentials, OIDC, write permissions, or
+uploads. The existing privileged Docker demo is restricted to canonical repository
+**default-branch pushes**, not PRs, forks, or other branch pushes.
+
+The example is data until an operator merges it into the default branch:
+GitHub requires the workflow file on the default branch for
+[workflow_dispatch](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch).
+Actual manual dispatch, registration, and protected-runner validation remain
+**pending operator merge/setup**. No repository settings or environments were
+created or verified. Do not run credentialed or privileged benchmarks on
+untrusted fork PRs. A future credentialed setup needs independently protected
+[environments](https://docs.github.com/en/actions/deployment/targeting-different-environments/managing-environments-for-deployment)
+and runner restrictions, not just editable workflow branch checks. Never permit
+arbitrary checkout refs, commands, or downloads in such a credentialed job.
+
+All runs and reports stay local by default. Neither workflow uploads artifacts.
+Do not automatically publish fixtures, skills, captures, transcripts, reasoning,
+or `.skill-eval` contents. Publication requires a separate explicit human privacy
+review and selection; even a hash-only report can reveal case identifiers.
+These are synthetic technical checks, not a human pilot or production claim.
 
 ## Skill benchmarks with Harbor
 
