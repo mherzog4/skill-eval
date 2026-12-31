@@ -237,6 +237,7 @@ Create `selection.json` with only explicitly selected local inputs:
 {
   "environment": "python-3.11-bookworm",
   "context": "reconstructed",
+  "source": "synthetic",
   "requirements": [],
   "required_files": ["input.txt"],
   "files": [{"source": "./selected-input.txt", "target": "input.txt"}],
@@ -252,16 +253,22 @@ The skill must be a selected directory with `SKILL.md`. Files must exactly match
 the required list (1–32 files, at most 2 MiB total). Relative targets go under
 `/app`; output is `/app/answer.txt` (reserved, not an input). Symlinks, parent traversal, overlapping file
 paths, extra environment requirements, original-context requests, and unapproved
-qualifications block planning. No setup command, database, service, task network,
-or multi-step environment is supported. The image is
-`python:3.11.14-slim-bookworm`, with one CPU, 512 MiB memory, a 120-second build
-limit, a 90-second agent limit, and a 30-second verifier limit. Job timeout must
-be more than zero and at most 3600 seconds. Harbor keeps its bounded subprocess
-and scoped Pi handoff/owned cleanup paths. The supported model-backed agent is
-host-side Pi: explicitly select `"pi_oauth": true`, `"agent": "pi"`, and an
-`openai-codex/...` model. Passive review does not resolve or refresh access.
-Container-based provider clients and oracle are unsupported in this no-network
-environment. `nop` is available for diagnostics and fake-backend tests only.
+qualifications block planning. No extra task setup command, database, service,
+or multi-step environment is supported. Declare `source` as `real` or `synthetic`;
+this is a user declaration, not independent proof of a real-world failure.
+The image is `python:3.11.14-slim-bookworm`, with one CPU, 512 MiB memory, a
+120-second build limit, a 90-second agent limit, and a 30-second verifier limit.
+Job timeout must be more than zero and at most 3600 seconds. Harbor keeps its
+bounded subprocess and scoped Pi handoff/owned cleanup paths.
+
+The supported model-backed agent is Pi **inside the container**: select
+`"pi_oauth": true`, `"agent": "pi"`, and an `openai-codex/...` model. Its model
+client and task tools share public network access; this is not provider-only
+egress. Build and agent installation can download dependencies. Review that
+policy in readiness and approve the exact plan before execution. The verifier
+has no network. Passive review does not resolve or refresh access. Other model
+agents and oracle are unsupported in this path. `nop` is offline and available
+for diagnostics and fake-backend tests only.
 
 ```sh
 uv run --locked skill-eval replay readiness observed-failure ./selection.json

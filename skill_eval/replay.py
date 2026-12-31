@@ -14,23 +14,25 @@ from .qualification import QualifiedCases
 ENVIRONMENT = "python-3.11-bookworm"
 LIMITS = ("Reconstructed context, not exact historical replay. Original environment, model and skill versions "
           "are unavailable or unverified. Passive readiness/planning never run auth, Docker, provider, setup, or skill instructions. "
-          "Readiness is an input review, not an execution probe. Selected agent/model availability is not probed.")
+          "Readiness is an input review, not an execution probe. Selected agent/model availability is not probed. "
+          "Pi runs in the container: its model client and task tools share public network access. The verifier has no network.")
 
 
 def inspect(root, draft_id, spec):
     """Return review evidence plus bounded snapshots; never resolve credentials or run code."""
     issues, files, skills, qualified = [], {}, {}, None
     try:
-        shape(spec, ("environment", "context", "requirements", "files", "required_files", "skill", "agent", "model", "job_timeout"), ("pi_oauth",))
+        shape(spec, ("environment", "context", "source", "requirements", "files", "required_files", "skill", "agent", "model", "job_timeout"), ("pi_oauth",))
+        require(spec["source"] in ("real", "synthetic"), "Declare the selected case source as real or synthetic; capture does not verify its origin.")
         require(spec["environment"] == ENVIRONMENT and spec["context"] == "reconstructed",
                 "Only the reconstructed python-3.11-bookworm environment is supported; original context is unavailable.")
-        require(spec["requirements"] == [], "Unsupported environment requirements. Only Python, shell, selected files, no task network or setup are supported.")
+        require(spec["requirements"] == [], "Unsupported environment requirements. Only Python, shell and selected files are supported; no extra task setup.")
         qualified = QualifiedCases(root).load(draft_id)
         require(qualified["gate_eligible"], "A human-approved qualified case is required.")
         require(qualified["proposal"]["check"]["check"]["kind"] in ("contains", "not_contains", "json_equals"),
                 "Replay supports deterministic artifact text/JSON checks only.")
         harbor.identifier(spec["agent"])
-        require(spec["agent"] in ("pi", "nop"), "Unsupported replay agent. Use scoped Pi (host-side provider access) or nop for diagnostics; the task has no network or oracle solution.")
+        require(spec["agent"] in ("pi", "nop"), "Unsupported replay agent. Use scoped Pi with public agent/tool network access, or offline nop for diagnostics; no oracle solution is supplied.")
         require(type(spec.get("pi_oauth", False)) is bool, "Invalid scoped Pi selection.")
         require((spec["agent"] == "pi") == spec.get("pi_oauth", False), "Pi replay requires explicit pi_oauth scoped access; other agents cannot use it.")
         model = spec["model"]
@@ -65,7 +67,9 @@ def inspect(root, draft_id, spec):
         issues.append(str(exc) if isinstance(exc, Invalid) else "Missing, unreadable, or invalid selected file/skill. Supply regular local files.")
     report = {"schema_version": 1, "draft_id": draft_id, "ready": not issues, "issues": issues,
               "historical_replay": "unavailable", "original_versions": "unavailable or unverified",
+              "source_basis": "user declaration, not independently verified",
               "warning": LIMITS, "conditions": ["replay"], "trials": 1, "selection": spec,
+              "network_policy": {"agent": "public" if isinstance(spec, dict) and spec.get("agent") == "pi" else "no-network", "verifier": "no-network"},
               "qualification_sha256": fingerprint(qualified),
               "files_sha256": {name: hashlib.sha256(raw).hexdigest() for name, (raw, _mode) in files.items()},
               "file_executables": harbor.executables(files),
@@ -84,8 +88,8 @@ def prepare(store, draft_id, spec, name, expected):
         task = suite / "task"
         instruction = qualified["proposal"]["task"]["text"] + "\n\nWrite the final UTF-8 artifact to /app/answer.txt. Selected inputs are in /app."
         config = ('version = "1.0"\nartifacts = [{ source = "/app/answer.txt", destination = "answer.txt" }]\n'
-                  '[environment]\nnetwork_mode = "no-network"\ncpus = 1\nmemory_mb = 512\nbuild_timeout_sec = 120\n'
-                  '[agent]\ntimeout_sec = 90\n[verifier]\ntimeout_sec = 30\n')
+                  f'[environment]\nnetwork_mode = "{report["network_policy"]["agent"]}"\ncpus = 1\nmemory_mb = 512\nbuild_timeout_sec = 120\n'
+                  '[agent]\ntimeout_sec = 90\n[verifier]\nnetwork_mode = "no-network"\ntimeout_sec = 30\n')
         # The verifier only signals artifact availability. The host evaluates the qualified criterion.
         verifier = ('#!/bin/bash\nset -eu\nmkdir -p /logs/verifier\n'
                     'if test -f /app/answer.txt; then echo \'{"reward":1}\'; else echo \'{"reward":0}\'; fi > /logs/verifier/reward.json\n')
@@ -96,7 +100,7 @@ def prepare(store, draft_id, spec, name, expected):
         skill = suite / "selected-skill"
         harbor.copy_blobs(skills, skill)
         harbor.write_new(suite / "benchmark.json", {"schema_version": 1, "sampling": "failure_selected", "tasks": [
-            {"id": draft_id, "path": "task", "source": "real", "reward": "reward", "artifact": "answer.txt"}]})
+            {"id": draft_id, "path": "task", "source": spec["source"], "reward": "reward", "artifact": "answer.txt"}]})
         plan = harbor.prepare(store, suite, name, ["replay=" + str(skill)], spec["agent"], spec["model"],
                               timeout=spec["job_timeout"], pi_oauth=spec.get("pi_oauth", False),
                               replay={"readiness": report, "qualified_case": qualified})

@@ -35,7 +35,7 @@ class ReplayTests(unittest.TestCase):
         (skill / "SKILL.md").write_text("Synthetic skill. Write the requested answer to /app/answer.txt.")
         file = self.directory / "input.txt"
         file.write_text("Synthetic input")
-        spec = {"environment": "python-3.11-bookworm", "context": "reconstructed",
+        spec = {"environment": "python-3.11-bookworm", "context": "reconstructed", "source": "synthetic",
                 "requirements": [], "files": [{"source": str(file), "target": "input.txt"}],
                 "required_files": ["input.txt"], "skill": str(skill), "agent": "nop", "model": None,
                 "job_timeout": 10}
@@ -210,6 +210,41 @@ if mode != 'missing':
             self.assertTrue(plan["plan"]["pi_oauth"])
             self.assertEqual(plan["plan"]["conditions"][0]["name"], "replay")
             self.assertEqual(invoke("show", "passive-pi")["plan_sha256"], plan["plan_sha256"])
+
+    def test_source_is_user_declared_not_inferred_from_capture(self):
+        path, spec = self.selection()
+        ready = self.cli("replay", "readiness", "case-1", path)
+        self.assertEqual(ready["source_basis"], "user declaration, not independently verified")
+        plan = self.cli("replay", "plan", "case-1", path, "--name", "synthetic-source",
+                        "--expect-readiness", ready["readiness_sha256"])
+        self.assertEqual(plan["plan"]["dataset"]["cases"][0]["source"], "synthetic")
+        for source in (None, "unknown"):
+            changed = {**spec, "source": source}
+            path.write_text(json.dumps(changed))
+            blocked = self.cli("replay", "readiness", "case-1", path, expected=1)
+            self.assertFalse(blocked["ready"])
+        spec.pop("source")
+        path.write_text(json.dumps(spec))
+        self.cli("replay", "readiness", "case-1", path, expected=1)
+
+    def test_reviewed_network_policy_permits_guest_pi_and_keeps_verifier_offline(self):
+        import hashlib
+
+        path, spec = self.selection()
+        offline = self.cli("replay", "readiness", "case-1", path)
+        self.assertEqual(offline["network_policy"], {"agent": "no-network", "verifier": "no-network"})
+        spec.update(agent="pi", model="openai-codex/synthetic", pi_oauth=True)
+        path.write_text(json.dumps(spec))
+        ready = self.cli("replay", "readiness", "case-1", path)
+        self.assertEqual(ready["network_policy"], {"agent": "public", "verifier": "no-network"})
+        self.assertIn("task tools", ready["warning"])
+        plan = self.cli("replay", "plan", "case-1", path, "--name", "pi-network",
+                        "--expect-readiness", ready["readiness_sha256"])
+        expected = ('version = "1.0"\nartifacts = [{ source = "/app/answer.txt", destination = "answer.txt" }]\n'
+                    '[environment]\nnetwork_mode = "public"\ncpus = 1\nmemory_mb = 512\nbuild_timeout_sec = 120\n'
+                    '[agent]\ntimeout_sec = 90\n[verifier]\nnetwork_mode = "no-network"\ntimeout_sec = 30\n')
+        case = plan["plan"]["dataset"]["cases"][0]
+        self.assertEqual(case["input"]["task_files_sha256"]["task.toml"], hashlib.sha256(expected.encode()).hexdigest())
 
     def test_input_errors_and_stale_readiness_cannot_create_plans(self):
         path, spec = self.selection()
