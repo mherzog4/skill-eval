@@ -116,12 +116,19 @@ class QualifiedCases:
         if not folder.exists() and not folder.is_symlink():
             return self._empty(draft)
         self.drafts._private(folder)
+        snapshot = folder / "imported.json"
+        baseline = None
+        if snapshot.exists() or snapshot.is_symlink():
+            require(snapshot.stat().st_uid == os.getuid() and snapshot.stat().st_mode & 0o077 == 0,
+                    "Qualification snapshot must be owner-only (mode 600).")
+            baseline = validate(parse_json(read_selected(snapshot)), draft)
+            require(present(baseline)["gate_eligible"], "Imported snapshot must be approved.")
         with os.scandir(folder) as entries:
             revisions = []
             for count, entry in enumerate(entries):
                 require(count < MAX_REVISIONS + 32, "Too many qualification storage entries.")
                 # Atomic writes can leave a temporary name visible to concurrent readers.
-                if entry.name.startswith(".write-"):
+                if entry.name.startswith(".write-") or entry.name == "imported.json":
                     continue
                 require(len(revisions) < MAX_REVISIONS, "Qualification revision limit reached.")
                 require(entry.name.endswith(".json") and entry.name[:-5].isdigit(), "Invalid qualification storage entry.")
@@ -129,13 +136,33 @@ class QualifiedCases:
                 require(entry.name == f"{revision}.json" and 1 <= revision <= MAX_REVISIONS, "Invalid qualification revision name.")
                 revisions.append(revision)
         if not revisions:
-            return self._empty(draft)
-        require(sorted(revisions) == list(range(1, max(revisions) + 1)), "Missing qualification revision.")
+            return baseline if baseline is not None else self._empty(draft)
+        start = baseline["revision"] + 1 if baseline is not None else 1
+        require(sorted(revisions) == list(range(start, max(revisions) + 1)), "Missing qualification revision.")
         file = folder / f"{max(revisions)}.json"
         require(file.stat().st_uid == os.getuid() and file.stat().st_mode & 0o077 == 0, "Qualification file must be owner-only (mode 600).")
         value = validate(parse_json(read_selected(file)), draft)
         require(value["revision"] == max(revisions), "Qualification revision mismatch.")
         return value
+
+    def import_snapshot(self, draft, qualified):
+        """Explicit import only: preserve the approved revision, not its missing history."""
+        raw = {key: value for key, value in qualified.items() if key not in ("state_sha256", "status", "gate_eligible")}
+        require(present(validate(raw, draft)) == qualified and qualified["gate_eligible"], "Invalid imported qualification.")
+        draft_id = identifier(draft["draft_id"])
+        draft_folder = self.drafts.path / draft_id
+        folder = self.path / draft_id
+        for parent in (self.drafts.root, self.drafts.path, self.path):
+            if parent.exists() or parent.is_symlink():
+                self.drafts._private(parent)
+        require(not (draft_folder.exists() or draft_folder.is_symlink() or folder.exists() or folder.is_symlink()),
+                "Draft or qualification ID already exists. Import never replaces local records.")
+        for parent in (self.drafts.root, self.drafts.path, self.path):
+            self.drafts._private(parent, create=True)
+        draft_folder.mkdir(mode=0o700)
+        folder.mkdir(mode=0o700)
+        save_new_json(draft_folder / "draft.json", draft)
+        save_new_json(folder / "imported.json", raw)
 
     def _empty(self, draft):
         return {"schema_version": 1, "kind": "qualified_case", "draft_id": draft["draft_id"],

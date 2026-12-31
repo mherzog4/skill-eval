@@ -15,7 +15,7 @@ from .core import (
     text,
     versioned,
 )
-from .qualification import present, validate
+from .qualification import QualifiedCases, present, validate
 
 WARNING = ("Retained approved expectation and reconstructed context, not historical replay. "
            "Rebinding equal bytes preserves the case version, not execution consent. "
@@ -47,9 +47,24 @@ def read_bundle(path):
     qualified = case["qualification"]
     versioned(qualified, ("kind", "draft_id", "draft_sha256", "revision", "proposal", "evidence", "approval", "state_sha256", "status", "gate_eligible"))
     versioned(case["draft"], ("kind", "status", "draft_id", "created_at", "source", "items", "failure"))
-    require(isinstance(case["draft"]["items"], list), "Invalid retained draft items.")
-    for item in case["draft"]["items"]:
+    draft = case["draft"]
+    identifier(draft["draft_id"])
+    require(draft["kind"] == "failure_draft" and draft["status"] == "draft", "Invalid retained draft.")
+    shape(draft["source"], ("format", "pi_version"))
+    require(draft["source"]["format"] == "pi-json-events" and draft["source"]["pi_version"] in (None, "1.7.0"),
+            "Unsupported retained draft source.")
+    text(draft["created_at"], "draft time", 100)
+    require(bool(text(draft["failure"], "failure description", 8000).strip()), "Missing failure description.")
+    require(isinstance(draft["items"], list) and len(draft["items"]) <= 15032, "Invalid retained draft items.")
+    seen = set()
+    for item in draft["items"]:
         shape(item, ("id", "kind", "text"))
+        identifier(item["id"])
+        require(item["id"] not in seen, "Duplicate retained draft item.")
+        seen.add(item["id"])
+        require(item["kind"] in ("task", "assistant", "version", "tool_call", "tool_result", "artifact"),
+                "Invalid retained draft item kind.")
+        text(item["text"], "draft text")
     raw = {k: v for k, v in qualified.items() if k not in ("state_sha256", "status", "gate_eligible")}
     require(present(validate(raw, case["draft"])) == qualified and qualified["gate_eligible"], "Invalid or stale qualification.")
     require(case["expectation"] == {"outcome": qualified["proposal"]["spec"]["outcome"], "check": qualified["proposal"]["check"]["check"]},
@@ -115,8 +130,9 @@ def retain(store, review, name, expected):
     suite = {"schema_version": 1, "kind": "retained_case_suite", "case": case,
              "provenance": {**value["evidence"], "execution_approval": value["execution_approval"],
                  "plans": {side: {key: value[side][key] for key in ("plan_id", "plan_sha256", "run_id", "case_sha256", "agent", "model", "environment", "job_timeout", "network_policy")} for side in ("old", "new")},
-                 "skills": {side: {"snapshot_sha256": value[side]["skill"]["snapshot_sha256"],
-                 "files_sha256": value[side]["skill"]["files_sha256"]} for side in ("old", "new")},
+                 "skills": {side: None if value[side]["skill"] is None else
+                            {"snapshot_sha256": value[side]["skill"]["snapshot_sha256"],
+                             "files_sha256": value[side]["skill"]["files_sha256"]} for side in ("old", "new")},
                  "decision": value["decision"], "comparison": value["comparison"]}}
     write_bundle(location(store, name), suite, context)
     return load(store, name)
@@ -143,7 +159,10 @@ def dispatch(args, store):
     if action == "import":
         value, blobs = read_bundle(args.directory)
         require(args.expect_suite == fingerprint(value), "Suite digest changed. Inspect the selected local export.")
-        write_bundle(location(store, args.name), value, blobs)
+        destination = location(store, args.name)
+        require(not destination.exists() and not destination.is_symlink(), "Suite already exists. Import never replaces local records.")
+        QualifiedCases(store.root).import_snapshot(value["case"]["draft"], value["case"]["qualification"])
+        write_bundle(destination, value, blobs)
     value = load(store, args.name)
     if action in ("export", "rebind"):
         require(args.expect_suite == value["suite_sha256"], "Suite changed. Review before using it.")
