@@ -397,16 +397,87 @@ historical access to a model or environment.
 
 Follow-up interfaces: `comparison.prepare(store, old_id, new_id, name)`,
 `load_pair(store, name)`, and `ComparisonReview.view()` expose the bounded pair
-for #5. `suite.load(store, name)` and `read_bundle(directory)` validate a retained
+for repeated schedules. `suite.load(store, name)` and `read_bundle(directory)` validate a retained
 case and its context for a later #8 selected-suite gate; `suite_sha256` and
-`case.version_sha256` identify the selection. No repeated-trial budget, natural
-failure discovery, or CI suite gate is implemented here.
+`case.version_sha256` identify the selection. Natural failure discovery and a CI
+suite gate are not implemented here.
 
 Synthetic technical checks only:
 `uv run --locked python -m unittest tests.test_comparison.ComparisonTests` and
 `uv run --locked --group browser python -m tests.browser_comparison` (local Chrome).
 They use real bounded fake-Harbor subprocesses and loopback browser traffic,
 not Docker, models, private histories, or authentication.
+
+## Repeat an exact OLD/NEW schedule with a trial and time budget
+
+Select compatible sealed comparison pairs as above. Pair source runs can already
+exist: repeats copy the approved **task and skill snapshots**, not those runs or
+the original host files. Each slot generates a new one-case replay run and uses
+the existing evaluator and `core.compare`. No pair call is counted as one trial.
+
+```sh
+uv run --locked skill-eval repeat plan --pair change-1 --name study-1 \
+  --attempts 2 --order old,new --max-trials 4 --total-seconds 600
+uv run --locked skill-eval repeat show study-1 --port 8765
+# Inspect every schedule row and schedule_sha256. Stop the server before run.
+uv run --locked skill-eval repeat run study-1 \
+  --trust-plan SCHEDULE_SHA256 --approve-cost SCHEDULE_SHA256
+uv run --locked skill-eval repeat show study-1 --port 8765
+```
+
+- Repeat `--pair ID` to select multiple cases explicitly, in case order. Each case
+  ID can occur once. Each OLD/NEW pair must retain identical approved case hashes,
+  qualification, agent/model, environment, network policy, and process timeout.
+  Incompatible cases are refused, not included in a denominator.
+- `--attempts` is 2–50 **per condition per case**. Trial count is
+  `2 × attempts × pairs`, at most `--max-trials` and at most 100. Excess count is
+  refused before planning; there is no silent truncation or extra arm. An unused
+  allowance cannot add trials. There are at most 25 explicitly selected pairs.
+- `--order old,new` or `new,old` is required. Schedule order is case, attempt,
+  then that condition order. It is fixed, not randomized or counterbalanced.
+  `p1-a1`, `p1-a2`, etc. identify attempt pairs; each condition has a distinct
+  plan/run ID and ordinal. These fields stay in schedule metadata, **not case
+  fingerprints**. The plan hash binds every slot, snapshot, setting, and budget.
+- Only `--max-concurrency 1` is supported. Each Harbor call has one case, one
+  condition, `--n-attempts=1`, and `--max-retries=0`. Semantic failures remain
+  evidence and do not stop the schedule. Any execution/evaluation error stops
+  it before another condition or attempt can start.
+- `--total-seconds` is finite, more than 0, and at most 86400. A monotonic deadline
+  starts at the durable execution claim. Provider setup is bounded by remaining
+  time (and its existing 45-second maximum); each Harbor process is bounded by
+  the lesser of remaining time and the sealed job timeout. No task/provider work
+  starts after exhaustion. Process groups are killed on timeout/cancellation.
+  Existing owned-container and temporary-credential cleanup still runs and can
+  take additional time; the budget does not disable cleanup.
+- The durable single-use claim prevents concurrent or repeated starts, even after
+  interruption. There is **no resume or retry**. Scheduled child plans cannot run
+  or import separately. Ctrl+C/SIGTERM preserve completed runs and identify every
+  unfinished slot. A hard kill can leave `started_or_interrupted` state and
+  unconfirmed cleanup. Deleting a credential file does not revoke access.
+- `--max-tokens`, `--max-input-tokens`, and `--max-output-tokens` are refused:
+  this runner/provider path does not enforce provider token limits.
+  `--max-cost-usd` is also refused. Cost and OAuth usage are estimates, **not bill
+  caps or billing records**. Missing usage remains unknown, not measured zero.
+
+CLI JSON and the read-only browser show every output/check/error, run provenance,
+matched/unmatched attempt pairs, pass/fail/error/skipped counts, per-case counts
+and distinct-output variation, reported token/cost estimates, claimed trial slots,
+completed evidence, elapsed time, and stopping reason. Claimed slots include setup
+or interrupted dispatches; they are a conservative budget count, not proof of a
+model call. A `skipped` result has no completed run and identifies whether it was
+never started or started without completed evidence. HTTP cannot execute or save
+decisions. Independent generated attempts are not repeated ratings. Counts are
+descriptive only: no confidence, causal, production, 100x, or human-pilot claim.
+
+Passive interfaces: `repeat.load_plan(store, name)` and `RepeatReview.view()`.
+`repeat.execute(..., clock=time.monotonic)` and `cli.main(..., clock=...)` provide
+the minimal clock seam for synthetic acceptance. Scheduling accepts explicit
+pairs only; future relevant/irrelevant controls can select pairs without changing
+the replay executor. No discovery or CI gate is included.
+
+Synthetic checks (no real auth, Pi SDK, Docker, model calls, or uploads):
+`uv run --locked python -m unittest tests.test_repeat.RepeatTests` and
+`uv run --locked --group browser python -m tests.browser_repeat` (local Chrome).
 
 ## Skill benchmarks with Harbor
 

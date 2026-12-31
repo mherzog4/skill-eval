@@ -131,6 +131,28 @@ def load_plan(store, plan_id):
             "commands": [harbor.command(store, plan, plan["conditions"][0])], "warning": LIMITS}
 
 
+def clone(store, view, name, repeat_id):
+    """Copy approved sealed snapshots, never the original host selections."""
+    import copy
+    plan = copy.deepcopy(view["plan"])
+    source = harbor.experiment_dir(store, plan["experiment_id"])
+    target = harbor.experiment_dir(store, name)
+    condition = plan["conditions"][0]
+    run_id = harbor.identifier(name + "-replay")
+    require(not target.exists() and not (store.runs / run_id).exists(), "Repeat trial ID already exists.")
+    target.mkdir(mode=0o700)
+    harbor.copy_blobs(harbor.tree(source / "tasks"), target / "tasks")
+    harbor.copy_blobs(harbor.tree(source / "skills"), target / "skills")
+    plan.update(experiment_id=name, created_at=harbor.now(), repeat_id=repeat_id)
+    condition["run_id"] = run_id
+    store.reserve(run_id)
+    save_new_json(target / "experiment.json", plan)
+    save_new_json(target / "replay-seal.json", {"schema_version": 1, "plan_sha256": fingerprint(plan)})
+    (target / "experiment.json").chmod(0o400)
+    (target / "replay-seal.json").chmod(0o400)
+    return load_plan(store, name)
+
+
 class ReplayReview:
     """Read-only HTTP state. It has no command execution or mutation method."""
 

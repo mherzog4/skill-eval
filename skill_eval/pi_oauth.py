@@ -41,13 +41,13 @@ def sdk_path():
 
 
 class Handoff:
-    def __init__(self, root, model):
+    def __init__(self, root, model, timeout=45):
         self.root = root
         self.auth_file = root / "request.json"
         self.jobs = root / "jobs"
         self._stopped = False
         self._cleaned_projects = 0
-        completed = run_process(["node", str(RUNTIME / "export-auth.mjs"), str(sdk_path()), model, str(self.auth_file)], b"", 45)
+        completed = run_process(["node", str(RUNTIME / "export-auth.mjs"), str(sdk_path()), model, str(self.auth_file)], b"", timeout)
         require(completed["error"] is None and self.auth_file.is_file(),
                 "Pi could not prepare this condition. No task started for it. Check the Pi login and model, then retry.")
         require(self.auth_file.stat().st_mode & 0o777 == 0o600, "The temporary credential file must have mode 0600.")
@@ -164,7 +164,7 @@ def terminate(signum, _frame):
 
 
 @contextmanager
-def scoped_pi(model):
+def scoped_pi(model, *, timeout=45):
     require(isinstance(model, str) and model.startswith("openai-codex/"), "Scoped Pi OAuth supports only openai-codex models.")
     previous = None
     if threading.current_thread() is threading.main_thread():
@@ -174,7 +174,7 @@ def scoped_pi(model):
             root = Path(temporary)
             root.chmod(0o700)
             try:
-                handoff = Handoff(root, model)
+                handoff = Handoff(root, model, timeout)
             except DiagnosticError:
                 raise
             except (Invalid, OSError):

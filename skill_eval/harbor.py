@@ -4,6 +4,7 @@ import hashlib
 import math
 import shutil
 import sys
+import time
 import tomllib
 import uuid
 from datetime import datetime
@@ -249,7 +250,7 @@ def load_plan(store, experiment_id):
     root = experiment_dir(store, experiment_id)
     plan = read_json(local_file(root, "experiment.json"))
     versioned(plan, ("experiment_id", "created_at", "harbor_version", "agent", "model", "concurrency", "job_timeout",
-                    "dataset", "dataset_sha256", "artifacts", "conditions"), ("pi_oauth", "replay"))
+                    "dataset", "dataset_sha256", "artifacts", "conditions"), ("pi_oauth", "replay", "repeat_id"))
     require(type(plan.get("pi_oauth", False)) is bool, "Invalid stored Pi OAuth selection.")
     if plan.get("pi_oauth"):
         require(plan["agent"] == "pi" and isinstance(plan["model"], str) and plan["model"].startswith("openai-codex/")
@@ -278,6 +279,9 @@ def load_plan(store, experiment_id):
     timeout = plan["job_timeout"]
     require(type(timeout) in (int, float) and math.isfinite(timeout) and 0 < timeout <= 3600, "Invalid experiment timeout.")
     replay = "replay" in plan
+    if "repeat_id" in plan:
+        identifier(plan["repeat_id"])
+        require(replay, "Repeat trials require a sealed replay.")
     require(isinstance(plan["conditions"], list) and
             (len(plan["conditions"]) == 1 if replay else 2 <= len(plan["conditions"]) <= 9), "Invalid experiment conditions.")
     if replay:
@@ -452,6 +456,7 @@ def condition_run(store, plan, condition, failure=None):
 
 def import_experiment(store, experiment_id):
     plan = load_plan(store, experiment_id)
+    require("repeat_id" not in plan, "Scheduled trials can only be recorded by their repeat scheduler.")
     verify_snapshots(store, plan)
     for condition in plan["conditions"]:
         path = local_file(store.runs / condition["run_id"], "run.json")
@@ -464,7 +469,14 @@ def import_experiment(store, experiment_id):
     return runs
 
 
-def execute(store, plan):
+def execute(store, plan, *, repeat_id=None, deadline=None, clock=time.monotonic):
+    require(plan.get("repeat_id") == repeat_id, "Scheduled replay execution requires its repeat scheduler; no standalone run or retry.")
+
+    def remaining():
+        seconds = plan["job_timeout"] if deadline is None else min(plan["job_timeout"], deadline - clock())
+        require(seconds > 0, "Total execution budget exhausted.")
+        return seconds
+
     if "replay" in plan:
         from .replay import load_plan as load_replay_plan
         require(load_replay_plan(store, plan["experiment_id"])["plan"] == plan,
@@ -480,14 +492,15 @@ def execute(store, plan):
             try:
                 if plan.get("pi_oauth"):
                     from .pi_oauth import scoped_pi
-                    with scoped_pi(plan["model"]) as handoff:
-                        completed = run_process(command(store, plan, condition, jobs_dir=handoff.jobs), b"", plan["job_timeout"], env=handoff.env, graceful=True)
+                    options = {} if deadline is None else {"timeout": min(45, remaining())}
+                    with scoped_pi(plan["model"], **options) as handoff:
+                        completed = run_process(command(store, plan, condition, jobs_dir=handoff.jobs), b"", remaining(), env=handoff.env, graceful=deadline is None)
                         handoff.stop_containers()
                         privacy_error = handoff.publish(condition["name"], root / "jobs" / condition["name"])
                         if privacy_error:
                             raise DiagnosticError("unknown")
                 else:
-                    completed = run_process(command(store, plan, condition), b"", plan["job_timeout"])
+                    completed = run_process(command(store, plan, condition), b"", remaining())
                 duration = completed["duration_ms"]
                 failure = process_failure(completed["error"]) if completed["error"] else None
             except DiagnosticError as exc:

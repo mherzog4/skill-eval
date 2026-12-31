@@ -64,6 +64,8 @@ def parser():
     configure_comparison(commands)
     from .suite import configure as configure_suite
     configure_suite(commands)
+    from .repeat import configure as configure_repeat
+    configure_repeat(commands)
     demo = commands.add_parser("demo", help="Run the bundled synthetic demo. No API key is needed.")
     demo.add_argument("--prefix", default=None, help="Run ID prefix. Existing IDs are never replaced.")
     for action in ("import", "run"):
@@ -101,7 +103,7 @@ def parser():
     return root
 
 
-def main(argv=None):
+def main(argv=None, *, clock=None):
     args = parser().parse_args(argv)
     try:
         if args.action == "calibrate":
@@ -113,10 +115,13 @@ def main(argv=None):
         if args.action in ("capture", "draft"):
             from .capture import dispatch
             return dispatch(args)
-        if args.action in ("replay", "comparison", "suite"):
+        if args.action in ("replay", "comparison", "suite", "repeat"):
             from .capture import safe_path
             safe_path(args.store)
         store = Store(args.store)
+        if args.action == "repeat":
+            from .repeat import dispatch as dispatch_repeat
+            return dispatch_repeat(args, store, clock=clock)
         if args.action == "replay":
             from .replay import dispatch as dispatch_replay
             return dispatch_replay(args, store)
