@@ -56,6 +56,8 @@ def parser():
     configure(commands)
     from .capture import configure as configure_capture
     configure_capture(commands)
+    from .qualification import configure as configure_qualification
+    configure_qualification(commands)
     demo = commands.add_parser("demo", help="Run the bundled synthetic demo. No API key is needed.")
     demo.add_argument("--prefix", default=None, help="Run ID prefix. Existing IDs are never replaced.")
     for action in ("import", "run"):
@@ -99,6 +101,9 @@ def main(argv=None):
         if args.action == "calibrate":
             emit(calibrate(read_json(args.humans), read_json(args.predictions), args.split))
             return 0
+        if args.action == "qualify":
+            from .qualification import dispatch as dispatch_qualification
+            return dispatch_qualification(args)
         if args.action in ("capture", "draft"):
             from .capture import dispatch
             return dispatch(args)

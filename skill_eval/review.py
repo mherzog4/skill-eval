@@ -23,7 +23,7 @@ def display_text(value):
     return value if isinstance(value, str) else json.dumps(value, indent=2, ensure_ascii=True)
 
 
-def create_server(store, run, port=0, *, capture=None):
+def create_server(store, run, port=0, *, capture=None, qualification=None):
     require(type(port) is int and 0 <= port <= 65535, "Use a port from 0 to 65535.")
     token = secrets.token_urlsafe(32)
     run = run or {}
@@ -75,10 +75,13 @@ def create_server(store, run, port=0, *, capture=None):
             if not self.allowed():
                 return
             try:
+                if qualification is not None and self.path == "/api/qualification":
+                    self.send(200, {**qualification.view(), "token": token})
+                    return
                 if capture is not None and self.path == "/api/capture":
                     self.send(200, {**capture.view(), "token": token})
                     return
-                if capture is None and self.path == "/api/run":
+                if capture is None and qualification is None and self.path == "/api/run":
                     self.send(200, {"run": run, "labels": store.labels(run), "token": token, "display": display})
                     return
                 assets = {"/": ("index.html", "text/html; charset=utf-8"),
@@ -88,8 +91,11 @@ def create_server(store, run, port=0, *, capture=None):
                     self.send(404, {"error": "Route not found."})
                     return
                 name, content_type = assets[self.path]
-                if capture is not None and name in ("index.html", "app.js"):
-                    name = "capture-" + name
+                if name in ("index.html", "app.js"):
+                    if qualification is not None:
+                        name = "qualification-" + name
+                    elif capture is not None:
+                        name = "capture-" + name
                 self.send(200, (ASSETS / name).read_bytes(), content_type)
             except (Invalid, OSError, sqlite3.Error):
                 self.send(500, {"error": "Cannot read local review data."})
@@ -97,7 +103,8 @@ def create_server(store, run, port=0, *, capture=None):
         def do_POST(self):
             if not self.allowed():
                 return
-            routes = ("/api/capture/preview", "/api/capture/save") if capture is not None else ("/api/label",)
+            routes = (("/api/qualification/propose", "/api/qualification/approve") if qualification is not None else
+                      ("/api/capture/preview", "/api/capture/save") if capture is not None else ("/api/label",))
             if self.path not in routes:
                 self.send(404, {"error": "Route not found."})
                 return
@@ -115,7 +122,9 @@ def create_server(store, run, port=0, *, capture=None):
                 raw = self.rfile.read(length)
                 require(len(raw) == length, "Incomplete request body.")
                 body = parse_json(raw)
-                if capture is not None:
+                if qualification is not None:
+                    self.send(200, qualification.update(self.path, body))
+                elif capture is not None:
                     self.send(200, capture.update(self.path, body))
                 else:
                     require(isinstance(body, dict) and set(body) == {"case_id", "label"}, "Supply case_id and label.")

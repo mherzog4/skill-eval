@@ -152,8 +152,76 @@ Draft schema 1 has `kind: "failure_draft"`, `status: "draft"`, `draft_id`,
 "pi-json-events"` and `pi_version` (null unless explicitly supplied with
 `--pi-version 1.7.0`; this is a user declaration, not runtime verification).
 Each evidence item has `id`, `kind` (`task`, `assistant`, `version`, `tool_call`,
-`tool_result`, or `artifact`), and sanitized `text`. Intended outcomes and check
-qualification are not part of this slice.
+`tool_result`, or `artifact`), and sanitized `text`. Qualification is stored
+separately; it does not change these drafts.
+
+## Qualify a captured case
+
+```sh
+uv run --locked skill-eval qualify review observed-failure --port 8765
+```
+
+Select a captured **user task** and broken assistant, tool-result, or artifact
+item. Describe the intended task outcome, choose an existing deterministic
+outcome check, and supply a correct result. Select **Evaluate proposal** to see
+both evaluations. Only broken **fail** plus correct **pass** can qualify.
+Missing fixtures, invalid checks, unchecked results, and evaluator errors cannot
+qualify. Skill claims and tool presence (including skill read/load) are not
+outcome checks. No supplied code or LLM judge is run.
+
+Inspect the task, correct fixture, and check. Select the human confirmation box,
+write an approval note, then select **Approve qualified case**. Evaluation alone
+never grants approval. Reload restores the saved evidence and approval. Every
+new proposal clears approval; edits to either fixture, the outcome, selected
+task, or check require evaluation and human approval again.
+
+For CLI use, save a proposal JSON file (use IDs from `draft show`):
+
+```json
+{
+  "task_id": "item-0",
+  "broken_item_id": "item-1",
+  "outcome": "Return the answer required by the selected user task.",
+  "check": {"id": "answer", "kind": "contains", "text": "correct answer"},
+  "correct_result": {"case_id": "observed-failure", "status": "ok", "output": "correct answer"}
+}
+```
+
+```sh
+uv run --locked skill-eval qualify show observed-failure
+# Copy revision and state_sha256 from show. Inspect both evaluations after propose.
+uv run --locked skill-eval qualify propose observed-failure ./proposal.json \
+  --revision 0 --expect-state STATE_SHA256
+# Copy the NEW revision and state_sha256 from propose.
+uv run --locked skill-eval qualify approve observed-failure \
+  --revision 1 --expect-state NEW_STATE_SHA256 --approve \
+  --note 'I checked the task, intended outcome, correct result, and check.'
+```
+
+Checks use the existing `contains`, `not_contains`, `json_equals`, and
+`harbor_reward` formats. Missing reward metadata produces an evaluator error,
+not a rejected broken result. Correct results use the existing result schema.
+Selected assistant text is output; artifacts use their content; tool results use
+their visible output with a visible tool step. No command is executed.
+
+`skill_eval.qualification.QualifiedCases(root).load(draft_id)` returns validated
+state, revision, `state_sha256`, status, and `gate_eligible`.
+`validate(saved_state, draft)` verifies fixture/check hashes and schema versions,
+the evaluator version/source hash, recomputed evidence, and bound human approval.
+Only qualified state is gate-eligible; this does not run a gate or retain a suite.
+Replay and retention are not implemented here. Existing run/check/label formats
+are unchanged. A core evaluator source change fails closed on old state.
+
+Private, immutable revisions use `.skill-eval/qualified-cases/ID/N.json`, outside
+runs and labels, with the same path and permission protections as drafts. Each
+case permits at most 1,000 revisions; files are bounded to 16 MiB. Proposals and
+HTTP bodies are bounded to 64 KiB. Revision plus state hash prevents stale saves,
+including saves from another process. Local file hashes are not signatures.
+
+HTTP uses `GET /api/qualification` and `POST /api/qualification/propose` or
+`/api/qualification/approve`. POST includes `revision`, `state_sha256`, plus
+`proposal` or `approve: true` and `note`. GET returns the mutation token. The
+shared loopback, Origin, token, Host, and plain-text rendering protections apply.
 
 ## Skill benchmarks with Harbor
 
@@ -686,6 +754,7 @@ uv sync --locked --group browser
 uv run --locked --group browser playwright install chromium --only-shell
 uv run --locked --group browser python -m tests.browser_review
 uv run --locked --group browser python -m tests.browser_capture
+uv run --locked --group browser python -m tests.browser_qualification
 ```
 
 For an existing Chrome installation, omit the browser download and use
