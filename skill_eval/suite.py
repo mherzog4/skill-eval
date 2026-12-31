@@ -35,6 +35,56 @@ def location(store, name):
     return root / identifier(name)
 
 
+def validate_discovery(provenance):
+    from .discovery import OBSERVATION_LIMIT, contract
+
+    plans = provenance["plans"]
+    shape(plans, ("old", "new"))
+    for plan in plans.values():
+        shape(plan, ("plan_id", "plan_sha256", "run_id", "case_sha256", "agent", "model", "environment", "job_timeout", "network_policy"), ("discovery",))
+    if not any("discovery" in plan for plan in plans.values()):
+        require("activation" not in provenance, "Activation requires retained discovery contracts.")
+        return
+    require(all("discovery" in plan for plan in plans.values()) and "activation" in provenance,
+            "Retain discovery contracts and activation observations for both arms.")
+    shape(provenance["activation"], ("old", "new"))
+    shape(provenance["skills"], ("old", "new"))
+    for side in ("old", "new"):
+        selected = plans[side]["discovery"]
+        require(isinstance(selected, dict) and all(key in selected for key in ("mode", "control", "name")),
+                "Invalid retained discovery contract.")
+        expected = contract({key: selected[key] for key in ("mode", "control", "name")})
+        require(fingerprint(selected) == fingerprint(expected), "Invalid retained discovery contract.")
+        require(selected["mode"] == "baseline" if side == "old" else selected["mode"] in ("natural", "forced"),
+                "Invalid retained discovery arm.")
+        skill = provenance["skills"][side]
+        require((skill is None) == (side == "old"), "Discovery baseline must have no skill; treatment requires a snapshot.")
+        if skill is not None:
+            shape(skill, ("snapshot_sha256", "files_sha256"))
+            require(isinstance(skill["files_sha256"], dict), "Invalid retained skill files.")
+        activation = provenance["activation"][side]
+        shape(activation, ("status", "skill_files_read", "discovery", "listing", "body_read", "forced_context", "observation_limit"))
+        require(activation["observation_limit"] == OBSERVATION_LIMIT, "Invalid retained observation limit.")
+        for key in ("status", "discovery", "listing", "body_read", "forced_context"):
+            require(activation[key] in ("unknown", "observed"), "Invalid retained activation observation.")
+        reads = activation["skill_files_read"]
+        require(isinstance(reads, list) and len(reads) <= 64, "Invalid retained skill reads.")
+        root = f'/skill-eval-installed/skills/{selected["name"]}/'
+        for path in reads:
+            require(isinstance(path, str) and len(path) <= 1000 and path.startswith(root) and
+                    skill is not None and path[len(root):] in skill["files_sha256"] and
+                    ".." not in path.split("/") and not any(ord(char) < 32 for char in path),
+                    "Retained read is outside the selected snapshot.")
+        require(activation["status"] == ("observed" if reads else "unknown") and
+                activation["body_read"] == ("observed" if any(path.endswith("/SKILL.md") for path in reads) else "unknown") and
+                activation["discovery"] == activation["listing"] and
+                activation["forced_context"] == (activation["discovery"] if selected["mode"] == "forced" else "unknown") and
+                (side != "old" or all(activation[key] == "unknown" for key in ("discovery", "listing", "forced_context"))),
+                "Inconsistent retained activation observations.")
+    require(all(plans["old"]["discovery"][key] == plans["new"]["discovery"][key] for key in ("control", "name")),
+            "Retained discovery controls must match.")
+
+
 def read_bundle(path):
     path = safe_path(path)
     value = parse_json(read_selected(path / "suite.json"))
@@ -79,7 +129,8 @@ def read_bundle(path):
     require(manifest(blobs) == {key: context[key] for key in ("files_sha256", "executable_files")},
             "Retained context changed. New inputs need a new version and approval.")
     provenance = value["provenance"]
-    shape(provenance, ("pair_sha256", "runs", "skills", "plans", "decision", "comparison", "execution_approval"))
+    shape(provenance, ("pair_sha256", "runs", "skills", "plans", "decision", "comparison", "execution_approval"), ("activation",))
+    validate_discovery(provenance)
     shape(provenance["decision"], ("choice", "note", "created_at", "evidence"))
     require(bool(text(provenance["decision"]["note"], "decision note", 8000).strip()), "Missing retained decision note.")
     require(provenance["decision"]["evidence"] == {"pair_sha256": provenance["pair_sha256"], "runs": provenance["runs"]} and
@@ -129,7 +180,9 @@ def retain(store, review, name, expected):
     case["version_sha256"] = fingerprint(case)
     suite = {"schema_version": 1, "kind": "retained_case_suite", "case": case,
              "provenance": {**value["evidence"], "execution_approval": value["execution_approval"],
-                 "plans": {side: {key: value[side][key] for key in ("plan_id", "plan_sha256", "run_id", "case_sha256", "agent", "model", "environment", "job_timeout", "network_policy")} for side in ("old", "new")},
+                 "plans": {side: {key: value[side][key] for key in ("plan_id", "plan_sha256", "run_id", "case_sha256", "agent", "model", "environment", "job_timeout", "network_policy", "discovery") if key in value[side]} for side in ("old", "new")},
+                 **({"activation": {side: value["artifacts"][side]["activation"] for side in ("old", "new")}}
+                    if "discovery" in value["new"] else {}),
                  "skills": {side: None if value[side]["skill"] is None else
                             {"snapshot_sha256": value[side]["skill"]["snapshot_sha256"],
                              "files_sha256": value[side]["skill"]["files_sha256"]} for side in ("old", "new")},

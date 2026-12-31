@@ -173,7 +173,44 @@ def edit_preview(value, spec):
             content = content.replace(rule["find"], rule["replace"])
         return content
 
-    edited = {**value, "items": [{**item, "text": redact(item["text"])} for item in value["items"] if item["id"] not in removed],
+    def redact_item(item):
+        string_bytes = 0
+
+        def redact_values(content):
+            nonlocal string_bytes
+            if isinstance(content, str):
+                redacted = redact(content)
+                # Bound aggregate expansion before constructing the full JSON object.
+                string_bytes += len(canonical(redacted).encode())
+                require(string_bytes <= 256 * 1024, "Redacted text exceeds 256 KiB.")
+                return redacted
+            if isinstance(content, dict):
+                return {key: redact_values(item) for key, item in content.items()}
+            if isinstance(content, list):
+                return [redact_values(item) for item in content]
+            return content
+
+        content = item["text"]
+        if item["kind"] in ("artifact", "tool_result", "tool_call", "version"):
+            # Edit visible values, never JSON syntax, metadata keys, or typed values.
+            try:
+                structured = redact_values(parse_json(content))
+            except RecursionError as exc:
+                raise Invalid("Captured JSON is too deeply nested to redact.") from exc
+            if not isinstance(structured, dict):
+                raise Invalid("Captured structured text must be a JSON object.")
+            if item["kind"] == "version":
+                for key, field in structured.items():
+                    text(field, key, 200)
+            elif item["kind"] in ("tool_call", "tool_result"):
+                text(structured["tool"], "tool name", 200)
+                text(structured["call_id"], "tool call ID", 200)
+            content = canonical(structured)
+        else:
+            content = redact(content)
+        return {**item, "text": text(content, "capture text")}
+
+    edited = {**value, "items": [redact_item(item) for item in value["items"] if item["id"] not in removed],
               "failure": redact(text(spec.get("failure", value["failure"]), "failure description", 8000))}
     text(edited["failure"], "failure description", 8000)
     require(len(canonical(edited).encode()) <= MAX_FILE, "Capture exceeds 16 MiB.")

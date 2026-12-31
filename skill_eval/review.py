@@ -23,6 +23,46 @@ def display_text(value):
     return value if isinstance(value, str) else json.dumps(value, indent=2, ensure_ascii=True)
 
 
+def review_response(mode, value):
+    """Add transient display strings without changing evidence or its state hash."""
+    display: dict[str, str | list[str]]
+    if mode == "replay":
+        display = {"evidence": display_text(value)}
+    elif mode == "comparison":
+        display = {}
+        for side, artifact in value["artifacts"].items():
+            checks = {"automatic": artifact["evaluation"]} if "evaluation" in artifact else {}
+            if artifact.get("runtime") or "first_failure" in artifact:
+                checks["first_failure"] = artifact.get("runtime") or artifact.get("first_failure")
+            display.update({
+                side + "-output": display_text(artifact["output"] if artifact["output"] is not None else
+                                              "No recorded artifact. Execution state is unknown."),
+                side + "-checks": display_text(checks),
+                side + "-activation": display_text(artifact["activation"]),
+                side + "-labels": display_text(artifact.get("human_labels") or {})})
+        provenance = {key: value[key] for key in ("old", "new", "pair_sha256", "trials", "conditions",
+                      "evidence", "execution_approval", "approved_case", "task_input") if key in value}
+        provenance["artifacts"] = {side: artifact["provenance"] for side, artifact in value["artifacts"].items()
+                                   if "provenance" in artifact}
+        display.update({"provenance": display_text(provenance), "warning": value["warning"],
+                        "transitions": display_text(value["comparison"] if value["comparison"] is not None else
+                                                    "Both selected results are required."),
+                        "decision": display_text(value["decision"] if value["decision"] is not None else
+                                                 "No change decision recorded.")})
+    else:
+        groups = {"schedule": ("schedule_sha256", "state", "max_concurrency", "trials", "order", "discovery",
+                               "budget", "schedule", "execution_approval"),
+                  "budget": ("budget_consumption", "usage", "execution", "counts"),
+                  "variation": ("cases", "matched_attempts", "unmatched_attempts", "comparisons")}
+        display = {name: display_text({key: value[key] for key in keys if key in value})
+                   for name, keys in groups.items()}
+        display["results"] = [display_text(row) for row in value["results"]]
+        display["outputs"] = [display_text(row["artifact"]["output"] if row["artifact"]["output"] is not None else
+                                         "No completed output. Unfinished work; no implicit resume.")
+                              for row in value["results"]]
+    return {**value, "display": display}
+
+
 def create_server(store, run, port=0, *, capture=None, qualification=None, replay=None, comparison=None, repeat=None):
     require(type(port) is int and 0 <= port <= 65535, "Use a port from 0 to 65535.")
     token = secrets.token_urlsafe(32)
@@ -59,6 +99,10 @@ def create_server(store, run, port=0, *, capture=None, qualification=None, repla
             self.end_headers()
             self.wfile.write(raw)
 
+        def review_body(self, mode, value):
+            # Keep existing API response shapes for clients that do not request display strings.
+            return review_response(mode, value) if self.headers.get("X-Review-Display") == "exact" else value
+
         def allowed(self):
             expected = f"127.0.0.1:{server.server_port}"
             hosts = self.headers.get_all("Host", [])
@@ -76,13 +120,13 @@ def create_server(store, run, port=0, *, capture=None, qualification=None, repla
                 return
             try:
                 if repeat is not None and self.path == "/api/repeat":
-                    self.send(200, {**repeat.view(), "token": token})
+                    self.send(200, {**self.review_body("repeat", repeat.view()), "token": token})
                     return
                 if comparison is not None and self.path == "/api/comparison":
-                    self.send(200, {**comparison.view(), "token": token})
+                    self.send(200, {**self.review_body("comparison", comparison.view()), "token": token})
                     return
                 if replay is not None and self.path == "/api/replay":
-                    self.send(200, {**replay.view(), "token": token})
+                    self.send(200, {**self.review_body("replay", replay.view()), "token": token})
                     return
                 if qualification is not None and self.path == "/api/qualification":
                     self.send(200, {**qualification.view(), "token": token})
@@ -139,7 +183,7 @@ def create_server(store, run, port=0, *, capture=None, qualification=None, repla
                 require(len(raw) == length, "Incomplete request body.")
                 body = parse_json(raw)
                 if comparison is not None:
-                    self.send(200, comparison.update(self.path, body))
+                    self.send(200, self.review_body("comparison", comparison.update(self.path, body)))
                 elif qualification is not None:
                     self.send(200, qualification.update(self.path, body))
                 elif capture is not None:

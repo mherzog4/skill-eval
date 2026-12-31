@@ -474,6 +474,10 @@ def condition_run(store, plan, condition, failure=None):
 def import_experiment(store, experiment_id):
     plan = load_plan(store, experiment_id)
     require("repeat_id" not in plan, "Scheduled trials can only be recorded by their repeat scheduler.")
+    if "replay" in plan:
+        from .replay import load_plan as load_replay_plan
+        require(load_replay_plan(store, experiment_id)["plan"] == plan,
+                "Replay import requires the unchanged sealed plan and current qualification approval.")
     verify_snapshots(store, plan)
     for condition in plan["conditions"]:
         path = local_file(store.runs / condition["run_id"], "run.json")
@@ -610,4 +614,4 @@ def dispatch(args, store):
     emit(experiment_report(store, runs))
     if any(record["evaluation"]["status"] == "error" for run in runs for record in run["records"]):
         return 1
-    return max(check_exit(run) for run in runs[1:])
+    return max(check_exit(run) for run in (runs[1:] or runs))

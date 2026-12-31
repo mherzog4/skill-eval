@@ -84,7 +84,14 @@ def safe_native(native):
     """Keep import evidence, not Harbor's arbitrary errors, environment, or trace fields."""
     if not isinstance(native, dict):
         raise Invalid("Invalid native result.")
-    kept = {key: native[key] for key in ("task_name", "trial_name", "started_at", "finished_at", "reward_valid") if key in native}
+    def strings(value, keys, nullable=()):
+        # False retains invalid evidence without creating a valid string, null, or skill list.
+        return {key: value[key] if isinstance(value[key], str) or (key in nullable and value[key] is None) else False
+                for key in keys if key in value}
+
+    kept = strings(native, ("task_name", "trial_name", "started_at", "finished_at"), ("started_at", "finished_at"))
+    if "reward_valid" in native:
+        kept["reward_valid"] = native["reward_valid"] if type(native["reward_valid"]) is bool else False
     if "exception_info" in native:
         exception = native["exception_info"]
         kind = exception.get("exception_type") if isinstance(exception, dict) else None
@@ -92,9 +99,14 @@ def safe_native(native):
     config = native.get("config")
     if isinstance(config, dict):
         kept["config"] = {}
-        for section, keys in (("task", ("path",)), ("agent", ("name", "import_path", "model_name", "skills"))):
+        for section, keys in (("task", ("path",)), ("agent", ("name", "import_path", "model_name"))):
             value = config.get(section)
-            kept["config"][section] = {key: value[key] for key in keys if key in value} if isinstance(value, dict) else None
+            kept["config"][section] = strings(value, keys, ("name", "import_path", "model_name")) if isinstance(value, dict) else False
+            if section == "agent" and isinstance(value, dict) and "skills" in value:
+                skills = value["skills"]
+                kept["config"][section]["skills"] = skills if isinstance(skills, list) and all(isinstance(path, str) for path in skills) else False
+    elif "config" in native:
+        kept["config"] = False
     verifier = native.get("verifier_result")
     rewards = verifier.get("rewards") if isinstance(verifier, dict) else None
     if isinstance(rewards, dict):
@@ -102,10 +114,10 @@ def safe_native(native):
                                                 for key, value in rewards.items()}}
     info = native.get("agent_info")
     if isinstance(info, dict):
-        kept["agent_info"] = {key: info[key] for key in ("name", "version") if key in info}
+        kept["agent_info"] = strings(info, ("name", "version"))
         if "model_info" in info:
             model = info["model_info"]
-            kept["agent_info"]["model_info"] = ({key: model[key] for key in ("name", "provider") if key in model}
+            kept["agent_info"]["model_info"] = (strings(model, ("name", "provider"), ("name", "provider"))
                                                  if isinstance(model, dict) else None if model is None else [])
     elif info is not None:
         kept["agent_info"] = []  # Preserve invalid evidence; removing it could create a pass.

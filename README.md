@@ -108,8 +108,12 @@ usage, system/custom messages, session paths, tool details, and unrelated fields
 are not retained. Known sensitive argument keys are removed recursively.
 **Text secrets are not detected automatically. Automated secret detection is not
 a complete guarantee.** Inspect and remove or redact sensitive text yourself.
-JSON-shaped evidence is displayed as text; literal redactions match that displayed
-text, including JSON escapes. Use removal when a safe redaction is uncertain.
+<!-- Redaction behavior and bounds from edit_preview in skill_eval/capture.py -->
+JSON-shaped evidence is displayed as text. Redactions change decoded string
+values, then encode the JSON again. Quotation marks, backslashes, and newlines
+in replacements do not change its structure. Matches use the original string
+values, not their displayed JSON escapes. Keys, numbers, and Boolean values stay
+unchanged. Remove the item if a key or a non-string value contains private data.
 
 Each `--artifact` selects one UTF-8 text file. Only its basename and selected text
 are retained, after preview edits. No directory scan or export-supplied file
@@ -311,6 +315,14 @@ count. Owner-only plan storage is under `experiments/ID`; the original plan and
 seal are read-only. Task/skill bytes, executable flags, checks, qualification,
 agent/model, and settings are fingerprinted. Changed snapshots, settings, or
 qualification refuse execution: review readiness and create a **new** plan ID.
+
+<!-- Replay import validation and exit codes from import_experiment and dispatch in skill_eval/harbor.py -->
+External Harbor replay imports require the same seal and current qualification
+approval. A new proposal, a missing fixture, or changed evidence rejects import
+before any run is saved. A valid single-case import returns its own check result:
+zero for a pass, nonzero for a failure or error. Import does not execute code or
+resolve credentials.
+
 Source edits do not change copied snapshots. Local hashes are not signatures or
 protection against malicious code with the same user's permissions. Execution
 needs both trust and cost consent for the same immutable plan hash. Real Docker
@@ -376,6 +388,7 @@ converts a failure or error to a pass. Browser reload restores the decision;
 stale saves are rejected. HTTP permits only passive review and a decision save,
 not execution, retention, or export.
 
+<!-- Portable suite content and validation from retain and read_bundle in skill_eval/suite.py -->
 A retained suite contains one approved case version. Its private local directory
 is `suites/NAME/`: `suite.json`, `seal.json`, and `context/RELATIVE_FILES`. It
 preserves the approved expectation, broken/correct fixtures, qualification and
@@ -385,6 +398,13 @@ exported context contains no host source paths. Selected visible text can still
 contain sensitive data: inspect it before export. Directories/files are
 owner-only. Context is limited to 32 files and 2 MiB; JSON to 16 MiB. No archive
 format, upload, installed-skill scan, or automatic export is used.
+
+Discovery comparisons also retain each arm's discovery contract and permitted
+activation observations. This includes natural or forced mode, control type,
+installation settings, versions, and observation limits. Export and import keep
+these fields unchanged. Older suites without these fields have no retained
+discovery evidence; do not infer it from hashes. These historical records do not
+grant consent for a later gate or change its selected execution conditions.
 
 ```sh
 # Copy suite_sha256 from suite show. Export only the selected suite.
@@ -866,7 +886,13 @@ counts, and successful uses of the read tool on injected skill files. These are
 observations, not pass criteria. Cost estimates are not account billing records.
 It does not retain message bodies or reasoning. This mode retains only bounded native result files,
 verifier JSON, and artifacts. It drops raw agent/setup logs and command output.
-Detected credentials are removed from retained output and stop later conditions.
+
+<!-- Native publication filter from safe_native in skill_eval/diagnostics.py and Handoff.publish in skill_eval/pi_oauth.py -->
+The filter checks the types of retained scalar fields and skill-path lists.
+Invalid nested values become fixed failure markers, not saved objects or valid
+success evidence. Valid strings can still contain sensitive data; inspect outputs
+before sharing them. Detected credentials are removed from retained output and
+stop later conditions.
 
 Plan, import, and review do not access credentials. With `--pi-oauth`, printed
 Harbor commands need the managed temporary context: execute them with
@@ -1228,18 +1254,19 @@ Docker test locally, opt in explicitly:
 SKILL_EVAL_TRUST_DOCKER=1 uv run --locked python -m tests.harbor_docker
 ```
 
-<!-- Browser dependency group from pyproject.toml and commands from tests/browser_review.py -->
+<!-- Browser dependency group from pyproject.toml and commands from tests/browser_*.py -->
 An optional Playwright test covers review, reload, shortcuts, undo, stale edits,
 safe text rendering, and narrow-screen layout. It writes only synthetic screenshots
 to the ignored `.browser-artifacts/` directory.
 
 ```sh
 uv sync --locked --group browser
-uv run --locked --group browser playwright install chromium --only-shell
+uv run --locked --group browser playwright install chromium
 uv run --locked --group browser python -m tests.browser_review
 uv run --locked --group browser python -m tests.browser_capture
 uv run --locked --group browser python -m tests.browser_qualification
-SKILL_EVAL_BROWSER_CHANNEL=chrome uv run --locked --group browser python -m tests.browser_replay
+SKILL_EVAL_BROWSER_CHANNEL=chromium uv run --locked --group browser python -m tests.browser_replay
+uv run --locked --group browser python -m tests.browser_exact_review
 ```
 
 For an existing Chrome installation, omit the browser download and use
@@ -1247,7 +1274,9 @@ For an existing Chrome installation, omit the browser download and use
 Use the same channel setting for `tests.browser_capture`. That check covers
 preview, redaction, removal, approval, reload, CLI retrieval, safe text, and mobile
 layout with synthetic events only. The optional `browser` dependency group
-contains Playwright. The application does not need it.
+contains Playwright. The application does not need it. The exact-review check
+covers numeric evidence in replay, comparison, and repeat views. It checks saved
+decisions and reloads without a model or Docker.
 
 Replay's focused checks use synthetic inputs and an executable fake Harbor through
 the real bounded subprocess. They never invoke Harbor, Docker, providers, or auth:
@@ -1258,7 +1287,7 @@ uv run --locked python -m unittest tests.test_replay.ReplayTests tests.test_harb
 
 `tests.browser_replay` uses the same fake backend. It checks passive readiness,
 one-trial plan inspection, the collected artifact and original criterion, human
-label persistence, and mobile layout. It needs local Chrome, not Docker or a model.
+label persistence, and mobile layout. It needs Chromium or Chrome, not Docker or a model.
 
 Deferred: hosted storage, rich media, native trajectory import, multi-step task
 comparisons, automatic sampling, judge-prompt editing, multiple reviewers,
