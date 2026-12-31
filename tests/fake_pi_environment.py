@@ -19,7 +19,8 @@ class FakePi:
 for name, attributes in (
     ("harbor.agents.installed.pi", {"Pi": FakePi}),
     ("harbor.agents.installed.node_install", {"nvm_node_install_snippet": lambda _version: "FAKE_INSTALL_NEVER_RUN"}),
-    ("harbor.environments.docker.docker", {"_sanitize_docker_compose_project_name": lambda _name: "synthetic-owned"}),
+    ("harbor.environments.docker.docker", {"DockerEnvironment": object,
+                                         "_sanitize_docker_compose_project_name": lambda _name: "synthetic-owned"}),
 ):
     fake = ModuleType(name)
     fake.__dict__.update(attributes)
