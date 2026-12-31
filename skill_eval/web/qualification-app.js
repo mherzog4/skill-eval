@@ -15,8 +15,8 @@ function render(data) {
   dirty = false;
   $("heading").textContent = `Qualify captured case: ${data.draft.draft_id}`;
   $("notice").textContent = `${state.status} · revision ${state.revision} · gate eligible: ${state.gate_eligible}`;
-  $("evidence").textContent = JSON.stringify(state.evidence, null, 2);
-  $("approval").textContent = JSON.stringify(state.approval, null, 2);
+  $("evidence").textContent = data.display.evidence;
+  $("approval").textContent = data.display.approval;
   $("items").replaceChildren();
   $("task").replaceChildren();
   $("broken").replaceChildren();
@@ -44,8 +44,8 @@ function render(data) {
     $("broken").value = spec.broken_item_id;
   }
   $("outcome").value = spec?.outcome || "";
-  $("check").value = JSON.stringify(spec?.check || {id: "outcome", kind: "contains", text: ""}, null, 2);
-  $("correct").value = JSON.stringify(spec?.correct_result || {case_id: data.draft.draft_id, status: "ok", output: ""}, null, 2);
+  $("check").value = data.display.check;
+  $("correct").value = data.display.correct_result;
   $("confirm").checked = false;
   $("note").value = "";
   approvalReady();
@@ -89,12 +89,8 @@ async function mutate(route, extra) {
 }
 
 $("propose").addEventListener("click", () => {
-  try {
-    mutate("/api/qualification/propose", {proposal: {task_id: $("task").value, broken_item_id: $("broken").value,
-      outcome: $("outcome").value, check: JSON.parse($("check").value), correct_result: JSON.parse($("correct").value)}});
-  } catch (error) {
-    $("notice").textContent = `Invalid proposal JSON: ${error.message}`;
-  }
+  mutate("/api/qualification/propose-text", {proposal: {task_id: $("task").value, broken_item_id: $("broken").value,
+    outcome: $("outcome").value, check: $("check").value, correct_result: $("correct").value}});
 });
 $("approve").addEventListener("click", () => mutate("/api/qualification/approve", {approve: $("confirm").checked, note: $("note").value}));
 for (const id of ["task", "broken", "outcome", "check", "correct"]) $(id).addEventListener("input", () => { dirty = true; approvalReady(); });
