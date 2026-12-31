@@ -6,6 +6,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from . import discovery as installed_discovery
 from . import harbor
 from .capture import read_selected, safe_path
 from .core import Invalid, fingerprint, parse_json, require, save_new_json, shape
@@ -20,9 +21,9 @@ LIMITS = ("Reconstructed context, not exact historical replay. Original environm
 
 def inspect(root, draft_id, spec):
     """Return review evidence plus bounded snapshots; never resolve credentials or run code."""
-    issues, files, skills, qualified = [], {}, {}, None
+    issues, files, skills, qualified, discovery = [], {}, {}, None, None
     try:
-        shape(spec, ("environment", "context", "source", "requirements", "files", "required_files", "skill", "agent", "model", "job_timeout"), ("pi_oauth",))
+        shape(spec, ("environment", "context", "source", "requirements", "files", "required_files", "skill", "agent", "model", "job_timeout"), ("pi_oauth", "discovery"))
         require(spec["source"] in ("real", "synthetic"), "Declare the selected case source as real or synthetic; capture does not verify its origin.")
         require(spec["environment"] == ENVIRONMENT and spec["context"] == "reconstructed",
                 "Only the reconstructed python-3.11-bookworm environment is supported; original context is unavailable.")
@@ -60,9 +61,18 @@ def inspect(root, draft_id, spec):
         require(set(files) == set(required), "Select only explicitly required files.")
         for name in files:
             require(not any(parent.as_posix() in files for parent in Path(name).parents if str(parent) != "."), "Selected file paths overlap.")
-        skills = harbor.tree(safe_path(spec["skill"]))
-        require("SKILL.md" in skills, "Selected skill snapshot needs SKILL.md.")
-        skills["SKILL.md"][0].decode("utf-8")
+        if "discovery" in spec:
+            discovery = installed_discovery.contract(spec["discovery"])
+            require(spec.get("pi_oauth") is True, "Installed discovery requires scoped Pi.")
+        if discovery is not None and discovery["mode"] == "baseline":
+            require(spec["skill"] is None, "Discovery baseline must have no selected or job-injected skill.")
+        else:
+            require(isinstance(spec["skill"], str) and bool(spec["skill"].strip()), "Supply a selected skill directory; missing selection is not an empty treatment.")
+            skills = harbor.tree(safe_path(spec["skill"]))
+            require("SKILL.md" in skills, "Selected skill snapshot needs SKILL.md.")
+            skills["SKILL.md"][0].decode("utf-8")
+            if discovery is not None:
+                installed_discovery.validate_skill(skills, discovery["name"])
     except (Invalid, OSError, UnicodeError) as exc:
         issues.append(str(exc) if isinstance(exc, Invalid) else "Missing, unreadable, or invalid selected file/skill. Supply regular local files.")
     report = {"schema_version": 1, "draft_id": draft_id, "ready": not issues, "issues": issues,
@@ -75,6 +85,10 @@ def inspect(root, draft_id, spec):
               "file_executables": harbor.executables(files),
               "skill_files_sha256": {name: hashlib.sha256(raw).hexdigest() for name, (raw, _mode) in skills.items()},
               "skill_executables": harbor.executables(skills)}
+    if discovery is not None:
+        report["discovery"] = discovery
+        if discovery["mode"] == "baseline":
+            report["conditions"] = ["baseline"]
     report["readiness_sha256"] = fingerprint(report)
     return report, files, skills, qualified
 
@@ -101,7 +115,8 @@ def prepare(store, draft_id, spec, name, expected):
         harbor.copy_blobs(skills, skill)
         harbor.write_new(suite / "benchmark.json", {"schema_version": 1, "sampling": "failure_selected", "tasks": [
             {"id": draft_id, "path": "task", "source": spec["source"], "reward": "reward", "artifact": "answer.txt"}]})
-        plan = harbor.prepare(store, suite, name, ["replay=" + str(skill)], spec["agent"], spec["model"],
+        variants = ["replay=" + str(skill)] if skills else []
+        plan = harbor.prepare(store, suite, name, variants, spec["agent"], spec["model"],
                               timeout=spec["job_timeout"], pi_oauth=spec.get("pi_oauth", False),
                               replay={"readiness": report, "qualified_case": qualified})
         seal = harbor.experiment_dir(store, name) / "replay-seal.json"
@@ -126,7 +141,7 @@ def load_plan(store, plan_id):
             report["readiness_sha256"] == fingerprint({k: v for k, v in report.items() if k != "readiness_sha256"}),
             "Replay readiness evidence changed. Create a new plan.")
     return {"schema_version": 1, "plan_id": plan_id, "plan_sha256": fingerprint(plan), "trials": 1,
-            "plan": plan, "trial_manifest": [{"case_id": qualified["draft_id"], "condition": "replay", "attempt": 1,
+            "plan": plan, "trial_manifest": [{"case_id": qualified["draft_id"], "condition": plan["conditions"][0]["name"], "attempt": 1,
                                                "run_id": plan["conditions"][0]["run_id"]}],
             "commands": [harbor.command(store, plan, plan["conditions"][0])], "warning": LIMITS}
 
@@ -138,7 +153,7 @@ def clone(store, view, name, repeat_id):
     source = harbor.experiment_dir(store, plan["experiment_id"])
     target = harbor.experiment_dir(store, name)
     condition = plan["conditions"][0]
-    run_id = harbor.identifier(name + "-replay")
+    run_id = harbor.identifier(name + "-" + condition["name"])
     require(not target.exists() and not (store.runs / run_id).exists(), "Repeat trial ID already exists.")
     target.mkdir(mode=0o700)
     harbor.copy_blobs(harbor.tree(source / "tasks"), target / "tasks")

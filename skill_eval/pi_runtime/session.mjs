@@ -1,4 +1,4 @@
-// A fresh Pi SDK session with only the trial's explicitly injected skills.
+// Explicit injection is legacy. Installed discovery uses the SDK's default loader in a fresh HOME.
 import { readFile, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -38,34 +38,72 @@ try {
   });
   const model = runtime.getModel(provider, modelParts.join("/"));
   if (!model) throw new Error("Model unavailable");
-  const loaded = skillsPath === "-" ? { skills: [], diagnostics: [] } : sdk.loadSkillsFromDir({ dir: skillsPath, source: "benchmark" });
-  if (loaded.diagnostics.some((d) => d.type === "error") ||
-      (skillsPath !== "-" && (loaded.skills.length !== 1 || loaded.skills[0].disableModelInvocation))) throw new Error("Expected one available injected skill");
-  const resourceLoader = {
-    getExtensions: () => ({ extensions: [], errors: [], runtime: sdk.createExtensionRuntime() }),
-    getSkills: () => loaded, getPrompts: () => ({ prompts: [], diagnostics: [] }),
-    getThemes: () => ({ themes: [], diagnostics: [] }), getAgentsFiles: () => ({ agentsFiles: [] }),
-    getSystemPrompt: () => undefined, getSystemPromptSource: () => undefined,
-    getAppendSystemPrompt: () => [], getAppendSystemPromptSources: () => [],
-    extendResources: () => {}, reload: async () => {}
-  };
+  const discovery = process.argv[6] ? JSON.parse(process.argv[6]) : null;
   const cwd = process.cwd();
-  ({ session } = await sdk.createAgentSession({ cwd, agentDir: join(dirname(requestPath), "empty-agent"),
-    modelRuntime: runtime, model, thinkingLevel: "low", resourceLoader,
-    settingsManager: sdk.SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false, maxRetries: 0 } }),
+  const agentDir = discovery ? join(dirname(requestPath), "home", "agent") : join(dirname(requestPath), "empty-agent");
+  const settingsManager = discovery
+    ? sdk.SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false, maxRetries: 0, provider: { maxRetries: 0 } }, cacheWarming: "off" }, { projectTrusted: false })
+    : sdk.SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false, maxRetries: 0 } });
+  let resourceLoader, skillRoot, expectedSkill;
+  function discoveryUnavailable() {
+    summary.failure_code = "discovery_unavailable";
+    throw new Error("Installed discovery readiness failed");
+  }
+  if (discovery) {
+    if (!["baseline", "natural", "forced"].includes(discovery.mode) ||
+        typeof discovery.name !== "string" || discovery.name.length > 64 ||
+        !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(discovery.name) ||
+        process.env.HOME !== join(dirname(requestPath), "home")) discoveryUnavailable();
+    skillRoot = join(agentDir, "skills", discovery.name);
+    expectedSkill = join(skillRoot, "SKILL.md");
+    resourceLoader = new sdk.DefaultResourceLoader({ cwd, agentDir, settingsManager,
+      noExtensions: true, noPromptTemplates: true, noThemes: true, noContextFiles: true, noSkills: false });
+    await resourceLoader.reload();
+    const loaded = resourceLoader.getSkills();
+    if (loaded.diagnostics.length || (discovery.mode === "baseline" ? loaded.skills.length !== 0 || skillsPath !== "-"
+      : loaded.skills.length !== 1 || loaded.skills[0].name !== discovery.name ||
+        loaded.skills[0].filePath !== expectedSkill || loaded.skills[0].disableModelInvocation || resolve(skillsPath) !== skillRoot)) discoveryUnavailable();
+    summary.discovery = { mode: discovery.mode, discovered_paths: discovery.mode === "baseline" ? [] : [`/skill-eval-installed/skills/${discovery.name}/SKILL.md`],
+      listed_paths: [], forced_context: false };
+  } else {
+    const loaded = skillsPath === "-" ? { skills: [], diagnostics: [] } : sdk.loadSkillsFromDir({ dir: skillsPath, source: "benchmark" });
+    if (loaded.diagnostics.some((d) => d.type === "error") ||
+        (skillsPath !== "-" && (loaded.skills.length !== 1 || loaded.skills[0].disableModelInvocation))) throw new Error("Expected one available injected skill");
+    resourceLoader = {
+      getExtensions: () => ({ extensions: [], errors: [], runtime: sdk.createExtensionRuntime() }),
+      getSkills: () => loaded, getPrompts: () => ({ prompts: [], diagnostics: [] }),
+      getThemes: () => ({ themes: [], diagnostics: [] }), getAgentsFiles: () => ({ agentsFiles: [] }),
+      getSystemPrompt: () => undefined, getSystemPromptSource: () => undefined,
+      getAppendSystemPrompt: () => [], getAppendSystemPromptSources: () => [],
+      extendResources: () => {}, reload: async () => {}
+    };
+    skillRoot = skillsPath === "-" ? null : resolve(skillsPath);
+  }
+  ({ session } = await sdk.createAgentSession({ cwd, agentDir,
+    modelRuntime: runtime, model, thinkingLevel: "low", resourceLoader, settingsManager,
     sessionManager: sdk.SessionManager.inMemory(cwd), tools: ["read", "bash", "edit", "write"] }));
+  if (discovery && discovery.mode !== "baseline") {
+    if (!session.systemPrompt.includes(`<location>${expectedSkill}</location>`)) discoveryUnavailable();
+    summary.discovery.listed_paths = [...summary.discovery.discovered_paths];
+  }
   const reads = new Map();
   session.subscribe((event) => {
     if (event.type === "tool_execution_start") {
-      summary.tool_calls[event.toolName] = (summary.tool_calls[event.toolName] || 0) + 1;
-      if (event.toolName === "read" && typeof event.args?.path === "string" && skillsPath !== "-") {
+      if (["read", "bash", "edit", "write"].includes(event.toolName))
+        summary.tool_calls[event.toolName] = Math.min(1000, (summary.tool_calls[event.toolName] || 0) + 1);
+      if (event.toolName === "read" && typeof event.args?.path === "string" && skillRoot &&
+          (!discovery || discovery.mode !== "baseline") && reads.size < 64) {
         const path = resolve(cwd, event.args.path);
-        if (path.startsWith(resolve(skillsPath) + "/")) reads.set(event.toolCallId, path);
+        if (path.startsWith(skillRoot + "/")) {
+          const safe = discovery ? "/skill-eval-installed/skills/" + discovery.name + path.slice(skillRoot.length) : path;
+          if (safe.length <= 1000) reads.set(event.toolCallId, safe);
+        }
       }
     }
     if (event.type === "tool_execution_end" && !event.isError && reads.has(event.toolCallId)) {
       const path = reads.get(event.toolCallId);
-      if (!summary.skill_files_read.includes(path)) summary.skill_files_read.push(path);
+      reads.delete(event.toolCallId);
+      if (summary.skill_files_read.length < 64 && !summary.skill_files_read.includes(path)) summary.skill_files_read.push(path);
     }
     if (event.type === "message_end" && event.message?.role === "assistant") {
       const usage = event.message.usage || {};
@@ -75,7 +113,12 @@ try {
       summary.cost_usd += usage.cost?.total || 0;
     }
   });
-  await session.prompt(await readFile(instructionPath, "utf8"), { expandPromptTemplates: false });
+  let instruction = await readFile(instructionPath, "utf8");
+  if (discovery?.mode === "forced") {
+    instruction = `DIAGNOSTIC: explicitly forced full-body skill context. Skill directory: ${skillRoot}\n\n${await readFile(expectedSkill, "utf8")}\n\nTask request:\n${instruction}`;
+    summary.discovery.forced_context = true;
+  }
+  await session.prompt(instruction, { expandPromptTemplates: false });
   const last = [...session.messages].reverse().find((m) => m.role === "assistant");
   summary.stop_reason = last?.stopReason || "error";
   summary.ok = summary.stop_reason === "stop";

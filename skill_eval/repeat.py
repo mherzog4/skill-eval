@@ -5,7 +5,7 @@ import signal
 import sys
 import time
 
-from . import comparison, harbor, replay
+from . import comparison, discovery, harbor, replay
 from .capture import Drafts, read_selected
 from .core import (
     Conflict,
@@ -48,8 +48,10 @@ def prepare(store, pairs, name, attempts, order, max_trials, total_seconds):
     sources = [comparison.load_pair(store, pair) for pair in pairs]
     # Duplicate cases would inflate the per-case denominator.
     require(len({views[0]["plan"]["dataset"]["cases"][0]["id"] for _pair, views in sources}) == len(sources), "Select each compatible case once.")
+    discovery.schedule([view for _pair, views in sources for view in views])
     name = identifier(name)
-    identifier(f"{name}-p{len(pairs)}-a{attempts}-new-replay")
+    suffix = sources[0][1][0]["plan"]["conditions"][0]["name"]
+    identifier(f"{name}-p{len(pairs)}-a{attempts}-new-{suffix}")
     path = folder(store, name, create=True)
     schedule = []
     for index, (pair, views) in enumerate(sources, 1):
@@ -85,7 +87,7 @@ def load_plan(store, name):
     views, run_ids = [], set()
     for index, item in enumerate(plan["schedule"]):
         shape(item, ("ordinal", "pair_id", "case_id", "attempt_id", "condition", "selection"))
-        shape(item["selection"], ("plan_id", "plan_sha256", "run_id", "case_sha256", "skill", "agent", "model", "environment", "job_timeout", "network_policy"))
+        shape(item["selection"], ("plan_id", "plan_sha256", "run_id", "case_sha256", "skill", "agent", "model", "environment", "job_timeout", "network_policy"), ("discovery",))
         identifier(item["pair_id"])
         pair_index, within_pair = divmod(index, 2 * plan["attempts"])
         require(item["ordinal"] == index + 1 and item["condition"] == plan["order"][index % 2] and
@@ -99,7 +101,9 @@ def load_plan(store, name):
         run_ids.add(item["selection"]["run_id"])
         views.append(view)
     for offset in range(0, len(views), 2):
-        comparison.compatible(*views[offset:offset + 2])
+        arms = dict(zip(plan["order"], views[offset:offset + 2], strict=True))
+        comparison.compatible(arms["old"], arms["new"])
+    discovery.schedule(views)
     return plan, views
 
 
@@ -158,7 +162,8 @@ class RepeatReview:
         self.store, self.name = store, identifier(name)
 
     def view(self):
-        plan, _views = load_plan(self.store, self.name)
+        plan, views = load_plan(self.store, self.name)
+        discovery_report = discovery.schedule(views)
         rows, runs = [], []
         counts = dict.fromkeys(("pass", "fail", "error", "unchecked", "skipped"), 0)
         for item in plan["schedule"]:
@@ -217,7 +222,8 @@ class RepeatReview:
                 known += 1
                 for key in usage:
                     usage[key] += summary[key]
-        return {**plan, "schedule_sha256": sha, "results": rows, "counts": counts,
+        return {**plan, **({"discovery": discovery_report} if discovery_report is not None else {}),
+                "schedule_sha256": sha, "results": rows, "counts": counts,
                 "execution_approval": approval, "execution": finish,
                 "state": finish["stop_reason"] if finish else "started_or_interrupted" if approval else "planned",
                 "budget_consumption": {"started_trials": len(starts), "remaining_trial_slots": plan["trials"] - len(starts),

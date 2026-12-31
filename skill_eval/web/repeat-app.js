@@ -10,7 +10,7 @@ async function reload() {
     byId("warning").textContent = value.warning;
     byId("schedule").textContent = json({schedule_sha256: value.schedule_sha256, state: value.state,
       max_concurrency: value.max_concurrency, trials: value.trials, order: value.order,
-      budget: value.budget, schedule: value.schedule, execution_approval: value.execution_approval});
+      discovery: value.discovery, budget: value.budget, schedule: value.schedule, execution_approval: value.execution_approval});
     byId("budget").textContent = json({budget_consumption: value.budget_consumption, usage: value.usage,
       execution: value.execution, counts: value.counts});
     byId("variation").textContent = json({cases: value.cases, matched_attempts: value.matched_attempts,

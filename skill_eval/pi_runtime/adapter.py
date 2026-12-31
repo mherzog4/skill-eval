@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shlex
 import tempfile
 from importlib import import_module
@@ -53,9 +54,33 @@ class ScopedPi(Pi):
                     await self.exec_as_root(environment, command="chown --no-dereference " + shlex.quote(str(user)) + " " + shlex.quote(request))
                 await self.exec_as_agent(environment, command=f"chmod 600 {shlex.quote(request)}")
                 skills = self.skills_dir or "-"
+                discovery = os.environ.get("SKILL_EVAL_DISCOVERY")
+                isolation = ""
+                arguments = [script, request, prompt, skills, "/logs/agent/pi-summary.json"]
+                if discovery is not None:
+                    selected = json.loads(discovery)
+                    if (set(selected) != {"mode", "control", "name"} or selected["mode"] not in ("baseline", "natural", "forced")
+                            or selected["control"] not in ("relevant", "irrelevant") or not isinstance(selected["name"], str)
+                            or len(selected["name"]) > 64 or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", selected["name"])):
+                        raise ValueError("Invalid installed discovery condition.")
+                    home = container_root + "/home"
+                    install = "mkdir -m 700 " + shlex.quote(home)
+                    if selected["mode"] == "baseline":
+                        if skills != "-":
+                            raise ValueError("Discovery baseline cannot have a skill.")
+                    else:
+                        if skills == "-":
+                            raise ValueError("Missing installed discovery skill.")
+                        target = home + "/agent/skills/" + selected["name"]
+                        install += " && mkdir -p -m 700 " + shlex.quote(target) + " && cp -a -- " + shlex.quote(skills + "/.") + " " + shlex.quote(target)
+                        arguments[3] = target
+                    installed = await self.exec_as_agent(environment, command=install)
+                    if installed.return_code != 0:
+                        raise ValueError("Installed discovery setup failed.")
+                    isolation = "export HOME=" + shlex.quote(home) + "; "
+                    arguments.append(discovery)
                 command = (". ~/.nvm/nvm.sh; export SKILL_EVAL_PI_SDK=\"$(npm root -g)/" + PI_PACKAGE + "/dist/index.js\"; "
-                           + "timeout --kill-after=5s 90s node " + " ".join(shlex.quote(value) for value in
-                               (script, request, prompt, skills, "/logs/agent/pi-summary.json")))
+                           + isolation + "timeout --kill-after=5s 90s node " + " ".join(shlex.quote(value) for value in arguments))
                 await self.exec_as_agent(environment, command=command)
             finally:
                 # This directory belongs to this trial. The process has already ended or the sandbox is stopping.

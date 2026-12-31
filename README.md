@@ -1,6 +1,6 @@
 # skill-eval
 
-Compare agent task outcomes with and without an injected skill. Use
+Compare agent task outcomes with and without an injected or explicitly installed skill. Use
 [Harbor](https://www.harborframework.com/) for agents and Docker sandboxes.
 Use `skill-eval` for skill variants, matched comparisons, and human review.
 You can also import visible results from any agent.
@@ -286,8 +286,9 @@ uv run --locked skill-eval review replay-1-replay
 
 Readiness and planning do not run auth, provider, setup, skill instructions,
 containers, or models. HTTP is read-only (`GET /api/replay`) and has no execution
-or plan-write route. Plans contain exactly one case, one `replay` skill condition,
-and one attempt, with no baseline, retries, or extra arms. Legacy Harbor
+or plan-write route. Without the installed-discovery contract below, plans contain
+exactly one case, one `replay` skill condition, and one attempt, with no baseline,
+retries, or extra arms. Legacy Harbor
 comparisons still require a baseline and variants. No hand-written eval project
 is needed. The tool generates the Harbor task and verifier.
 
@@ -472,12 +473,110 @@ descriptive only: no confidence, causal, production, 100x, or human-pilot claim.
 Passive interfaces: `repeat.load_plan(store, name)` and `RepeatReview.view()`.
 `repeat.execute(..., clock=time.monotonic)` and `cli.main(..., clock=...)` provide
 the minimal clock seam for synthetic acceptance. Scheduling accepts explicit
-pairs only; future relevant/irrelevant controls can select pairs without changing
-the replay executor. No discovery or CI gate is included.
+pairs only. Installed relevant/irrelevant controls use these same pairs and the same
+executor, as described below. No CI gate is included.
 
 Synthetic checks (no real auth, Pi SDK, Docker, model calls, or uploads):
 `uv run --locked python -m unittest tests.test_repeat.RepeatTests` and
 `uv run --locked --group browser python -m tests.browser_repeat` (local Chrome).
+
+## Pi-first installed skill discovery
+
+Use the existing qualified-case, replay, comparison, and repeat commands. Add an
+explicit contract to each replay selection. For a relevant request:
+
+```json
+"discovery": {"mode": "natural", "control": "relevant", "name": "selected-skill"}
+```
+
+Keep `skill` as the explicitly selected local directory. Use the same selected
+skill snapshot for a second, **separately qualified unrelated request**, with
+`"control": "irrelevant"`. Controls and artifact outcomes are human-approved
+inputs. They are not inferred from the skill description or judged from reads.
+Each case keeps its original approved artifact check and fingerprint.
+
+For each case, also prepare an OLD baseline selection with `"skill": null` and
+`"mode": "baseline"`. Keep the same control, name, task, files, model, versions,
+and timeout. Run passive `replay readiness`, inspect its hash, then `replay plan`
+for each of these four selections. The baseline has no job-injected skill and
+no inherited host skills or settings. Its sole condition/run suffix is `baseline`,
+not `replay`. The installed treatment keeps the `replay` suffix.
+
+```sh
+uv run --locked skill-eval comparison plan relevant-baseline relevant-installed --name relevant
+uv run --locked skill-eval comparison plan irrelevant-baseline irrelevant-installed --name irrelevant
+uv run --locked skill-eval repeat plan --pair relevant --pair irrelevant --name discovery-1 \
+  --attempts 2 --order old,new --max-trials 8 --total-seconds 600
+uv run --locked skill-eval repeat show discovery-1 --port 8765
+# Inspect the schedule, controls, snapshots, settings, limits and SHA. Stop the server.
+uv run --locked skill-eval repeat run discovery-1 \
+  --trust-plan SCHEDULE_SHA256 --approve-cost SCHEDULE_SHA256
+uv run --locked skill-eval repeat show discovery-1 --port 8765
+```
+
+Natural schedules require both controls and one unchanged skill snapshot and
+agent/model configuration. They use all existing repeat bounds, exact trial
+counts, single-use approvals, deadline, no-retry rules, and read-only HTTP routes.
+There is no second execution engine, provider matrix, or hidden extra trial.
+
+Pi 1.7.0 uses `DefaultResourceLoader` with the generated `/app` workspace and a
+fresh trial HOME **set before Node 24 starts**. The selected snapshot and references
+are installed at `<isolated-agentDir>/skills/<name>/SKILL.md`. Harbor's `--skill`
+is only transport to guest staging here; it is not passed as an SDK skill path.
+The loader has skills enabled, no extra paths, overrides, factories or packages,
+and extensions/prompts/themes/context files disabled. It reloads before readiness
+checks and session creation. Settings and session storage are in memory;
+`projectTrusted:false` excludes project and ancestor resources. A fresh HOME also
+excludes `HOME/.agents/skills`, which an empty agentDir alone would not exclude.
+The scoped one-provider access handoff, `modelsPath:null`, `allowModelNetwork:false`,
+low thinking, four tools, sequential execution and 90-second limit remain.
+Compaction, agent/provider retries and cache warming are disabled. Guest Pi's
+model client **and task tools** have public network access; the verifier is offline.
+Source remains user-declared `real` or `synthetic`, not verified historical replay.
+
+Passive readiness accepts a conservative frontmatter subset: unquoted single-line
+scalar fields, a declared matching lowercase name, and a plain description starting
+with an ASCII letter. Quotation marks and YAML metacharacters are refused even
+inside scalars. Nested/quoted/block YAML is refused, not silently rewritten.
+Missing, invalid, or disabled selected skills block readiness. The guest SDK must
+also discover exactly the expected name/path, with no diagnostics (including
+warnings) and model invocation enabled, then list that path in the session prompt.
+A failed check is an execution-readiness diagnostic, never an empty treatment.
+
+Reports keep SDK discovery, prompt listing, successful `read` access to `SKILL.md`
+and references, and forced context separate from approved outcome checks. A read
+can cover only part of a file. Bash, aliases and other access are not observed.
+Empty or absent observations mean **UNKNOWN**, not unused or activated. Reads do
+not establish use or causation. Unwanted reads do not fail an unrelated artifact
+check; an unwanted task outcome must have its own approved criterion. Only bounded
+allowlisted metadata survives: 64 paths, at most 1000 characters each, four tool
+counts capped at 1000, normalized installed paths under `/skill-eval-installed/skills/`.
+No tool arguments, bodies, transcripts, errors or reasoning enter this summary.
+
+If explicitly requested, set `"mode": "forced"` on a **new treatment plan**. It
+adds the selected full file body to the task prompt. Compare it with a matching
+baseline in a **separate** repeat schedule and approve that schedule's exact SHA,
+trial count and cost. The report labels it `DIAGNOSTIC forced full-body context`.
+It is not natural discovery. A forced schedule can have one relevant pair (at
+least four trials); it never adds an arm to a natural schedule. Legacy selections
+without this contract still use explicit-path injection, not natural discovery
+and not full-body forcing.
+
+Public API research used the installed **1.7.0 package only**: `docs/skills.md`,
+`docs/sdk.md`, settings/configuration docs, SDK skills/settings/full-control examples,
+and `dist/core/{resource-loader,package-manager,skills,settings-manager,sdk}` source
+and loader types. No private installed skills, host configuration, or history was read.
+Synthetic tests use executable fake Harbor/SDK boundaries, not that real SDK:
+
+```sh
+uv run --locked python -m unittest tests.test_discovery.DiscoveryTests tests.test_discovery_sdk.DiscoverySdkTests
+uv run --locked --group browser python -m tests.browser_discovery
+```
+
+The Chrome check covers plan → bounded fake execution → report reload, both controls,
+separate natural/forced labels, unknown observations, outcome separation, read-only
+HTTP and mobile layout. This is technical validation only. No real authentication,
+Harbor/Docker/model trial, effectiveness, 100x, or human-pilot claim is established.
 
 ## Skill benchmarks with Harbor
 

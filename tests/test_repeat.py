@@ -274,6 +274,8 @@ if mode == 'native-error':""")
         self.assertEqual(status, 1, out + error)
         result = json.loads(out)
         self.assertEqual(result["usage"]["known_trials"], 4)
+        for row in result["results"]:
+            self.assertEqual(row["artifact"]["activation"]["status"], "unknown")
         self.assertEqual(result["usage"]["unknown_trials"], 0)
         self.assertEqual(result["usage"]["estimates"], {"input_tokens": 44, "output_tokens": 28, "cache_tokens": 12, "cost_usd": 0.04})
         self.assertEqual(self.provider_roots, self.provider_cleanups)

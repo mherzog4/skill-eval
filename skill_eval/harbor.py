@@ -1,6 +1,7 @@
 """Skill comparisons on Harbor's local Docker backend. No Harbor SDK dependency."""
 
 import hashlib
+import json
 import math
 import shutil
 import sys
@@ -154,10 +155,12 @@ def prepare(store, suite, experiment_id, variants, agent, model, concurrency=1, 
     if model is not None:
         require(bool(text(model, "model version", 200)) and "\0" not in model, "Supply a model version without credentials.")
     require(agent in ("oracle", "nop") or model is not None, "Supply --model for a model-backed agent.")
-    require(isinstance(variants, list) and 1 <= len(variants) <= 8, "Supply 1–8 named skill variants.")
     if replay is not None:
         shape(replay, ("readiness", "qualified_case"))
-        require(len(variants) == 1 and variants[0].startswith("replay=") and concurrency == 1,
+    baseline = replay is not None and replay["readiness"].get("discovery", {}).get("mode") == "baseline"
+    require(isinstance(variants, list) and (len(variants) == 0 if baseline else 1 <= len(variants) <= 8), "Supply explicit skill variants, or an empty discovery baseline.")
+    if replay is not None:
+        require((baseline or (len(variants) == 1 and variants[0].startswith("replay="))) and concurrency == 1,
                 "Replay requires exactly one explicit replay condition.")
     sources = {}
     for variant in variants:
@@ -208,7 +211,7 @@ def prepare(store, suite, experiment_id, variants, agent, model, concurrency=1, 
         artifacts[case_id] = task["artifact"]
     data = dataset({"schema_version": 1, "sampling": manifest["sampling"], "cases": cases})
     root = experiment_dir(store, experiment_id)
-    names = list(sources) if replay is not None else ["baseline", *sources]
+    names = ["baseline"] if baseline else list(sources) if replay is not None else ["baseline", *sources]
     for name in names:
         run_id = identifier(experiment_id + "-" + name)
         require(not (store.runs / run_id).exists(), "An experiment run ID already exists.")
@@ -225,6 +228,10 @@ def prepare(store, suite, experiment_id, variants, agent, model, concurrency=1, 
         data["cases"][0]["checks"] = [replay["qualified_case"]["proposal"]["check"]["check"]]
         data = dataset(data)
         conditions = []
+        if baseline:
+            (root / "skills").mkdir(mode=0o700)
+            conditions = [{"name": "baseline", "run_id": experiment_id + "-baseline", "skill": None,
+                           "skill_dir": None, "skill_executable_files": []}]
     for name, (folder_name, blobs) in sources.items():
         target = root / "skills" / name / folder_name
         copy_blobs(blobs, target)
@@ -299,7 +306,8 @@ def load_plan(store, experiment_id):
         else:
             require(name == "baseline" and condition["skill_dir"] is None and not condition["skill_executable_files"], "Only the baseline can omit a skill.")
         validate_provenance(build_run(condition["run_id"], condition["skill"], data, {}, runner_info(plan, condition), {}))
-    require(plan["conditions"][0]["name"] == ("replay" if replay else "baseline"),
+    baseline = replay and plan["replay"]["readiness"].get("discovery", {}).get("mode") == "baseline"
+    require(plan["conditions"][0]["name"] == ("replay" if replay and not baseline else "baseline"),
             "The first condition must be the baseline, or the sole explicit replay condition.")
     return plan
 
@@ -335,9 +343,9 @@ def pi_summary(native):
     context = native.get("agent_result")
     require(isinstance(context, dict) and isinstance(context.get("metadata"), dict), "Missing Pi execution summary.")
     summary = context["metadata"].get("pi")
-    if isinstance(summary, dict) and summary.get("failure_code") == "access_expired":
-        raise DiagnosticError("access_expired")
-    shape(summary, ("ok", "input_tokens", "output_tokens", "cache_tokens", "cost_usd", "skill_files_read", "tool_calls", "stop_reason", "thinking"))
+    if isinstance(summary, dict) and summary.get("failure_code") in ("access_expired", "discovery_unavailable"):
+        raise DiagnosticError(summary["failure_code"])
+    shape(summary, ("ok", "input_tokens", "output_tokens", "cache_tokens", "cost_usd", "skill_files_read", "tool_calls", "stop_reason", "thinking"), ("discovery",))
     require(summary["ok"] is True and summary["stop_reason"] == "stop" and summary["thinking"] == "low", "Pi did not finish successfully.")
     for key in ("input_tokens", "output_tokens", "cache_tokens"):
         require(type(summary[key]) is int and 0 <= summary[key] <= 10**9, "Invalid Pi usage count.")
@@ -346,11 +354,14 @@ def pi_summary(native):
     reads = summary["skill_files_read"]
     require(isinstance(reads, list) and len(reads) <= 64, "Invalid Pi skill reads.")
     for path in reads:
-        require(isinstance(path, str) and path.startswith("/harbor/skills/") and len(path) <= 1000
-                and ".." not in PurePosixPath(path).parts, "Invalid Pi skill path.")
+        require(isinstance(path, str) and path.startswith(("/harbor/skills/", "/skill-eval-installed/skills/")) and len(path) <= 1000
+                and ".." not in PurePosixPath(path).parts and not any(ord(c) < 32 for c in path), "Invalid Pi skill path.")
     calls = summary["tool_calls"]
     require(isinstance(calls, dict) and set(calls) <= {"read", "bash", "edit", "write"}
             and all(type(count) is int and 0 <= count <= 1000 for count in calls.values()), "Invalid Pi tool counts.")
+    if "discovery" in summary:
+        from .discovery import validate_observation
+        validate_observation(summary["discovery"], reads)
     return summary
 
 
@@ -379,8 +390,8 @@ def trial_result(store, plan, condition, trial, case):
     context = native.get("agent_result")
     if plan.get("pi_oauth") and isinstance(context, dict):
         pi = context.get("metadata", {}).get("pi") if isinstance(context.get("metadata"), dict) else None
-        if isinstance(pi, dict) and pi.get("failure_code") == "access_expired":
-            raise DiagnosticError("access_expired")
+        if isinstance(pi, dict) and pi.get("failure_code") in ("access_expired", "discovery_unavailable"):
+            raise DiagnosticError(pi["failure_code"])
     exception = native.get("exception_info")
     if exception is not None:
         kind = exception.get("exception_type") if isinstance(exception, dict) else None
@@ -418,6 +429,11 @@ def trial_result(store, plan, condition, trial, case):
               "started_at": native.get("started_at"), "finished_at": native["finished_at"]}
     if plan.get("pi_oauth"):
         harbor["pi_sdk"] = pi_summary(native)
+        observation = harbor["pi_sdk"].get("discovery")
+        selected = plan.get("replay", {}).get("readiness", {}).get("discovery")
+        if observation is not None and selected is not None:
+            from .discovery import validate_observation
+            validate_observation(observation, harbor["pi_sdk"]["skill_files_read"], selected, condition["skill"])
     return result({"case_id": case["id"], "status": "ok", "output": output, "steps": [], "metadata": {"harbor": harbor}})
 
 
@@ -494,7 +510,12 @@ def execute(store, plan, *, repeat_id=None, deadline=None, clock=time.monotonic)
                     from .pi_oauth import scoped_pi
                     options = {} if deadline is None else {"timeout": min(45, remaining())}
                     with scoped_pi(plan["model"], **options) as handoff:
-                        completed = run_process(command(store, plan, condition, jobs_dir=handoff.jobs), b"", remaining(), env=handoff.env, graceful=deadline is None)
+                        env = dict(handoff.env)
+                        env.pop("SKILL_EVAL_DISCOVERY", None)
+                        selected = plan.get("replay", {}).get("readiness", {}).get("selection", {}).get("discovery")
+                        if selected is not None:
+                            env["SKILL_EVAL_DISCOVERY"] = json.dumps(selected)
+                        completed = run_process(command(store, plan, condition, jobs_dir=handoff.jobs), b"", remaining(), env=env, graceful=deadline is None)
                         handoff.stop_containers()
                         privacy_error = handoff.publish(condition["name"], root / "jobs" / condition["name"])
                         if privacy_error:

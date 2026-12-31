@@ -43,7 +43,8 @@ def selected(view):
             "case_sha256": fingerprint(plan["dataset"]["cases"][0]),
             "skill": plan["conditions"][0]["skill"], "agent": plan["agent"], "model": plan["model"],
             "environment": plan["replay"]["readiness"]["selection"]["environment"], "job_timeout": plan["job_timeout"],
-            "network_policy": plan["replay"]["readiness"]["network_policy"]}
+            "network_policy": plan["replay"]["readiness"]["network_policy"],
+            **({"discovery": plan["replay"]["readiness"]["discovery"]} if "discovery" in plan["replay"]["readiness"] else {})}
 
 
 def compatible(old, new):
@@ -54,6 +55,14 @@ def compatible(old, new):
     require(left["replay"]["qualified_case"] == right["replay"]["qualified_case"], "Incompatible qualification versions.")
     require(all(left.get(key) == right.get(key) for key in ("agent", "model", "job_timeout", "pi_oauth", "harbor_version")),
             "Incompatible agent/model/environment settings. Select equal declared settings.")
+    a, b = (plan["replay"]["readiness"].get("discovery") for plan in (left, right))
+    if a is not None or b is not None:
+        require(a is not None and b is not None, "Do not mix injected and installed discovery plans.")
+        assert a is not None and b is not None
+        require(a["mode"] == "baseline" and b["mode"] in ("natural", "forced") and
+                {k: v for k, v in a.items() if k not in ("mode", "label", "installation")} ==
+                {k: v for k, v in b.items() if k not in ("mode", "label", "installation")},
+                "Discovery comparison requires OLD baseline and NEW natural or separately approved forced diagnostic with equal controls/settings.")
 
 
 def prepare(store, old_id, new_id, name):
@@ -72,7 +81,7 @@ def load_pair(store, name):
     plan = parse_json(read_selected(path / "pair.json"))
     versioned(plan, ("comparison_id", "created_at", "old", "new", "conditions", "trials"))
     for side in ("old", "new"):
-        shape(plan[side], ("plan_id", "plan_sha256", "run_id", "case_sha256", "skill", "agent", "model", "environment", "job_timeout", "network_policy"))
+        shape(plan[side], ("plan_id", "plan_sha256", "run_id", "case_sha256", "skill", "agent", "model", "environment", "job_timeout", "network_policy"), ("discovery",))
     require(parse_json(read_selected(path / "seal.json")) == {"pair_sha256": fingerprint(plan)}, "Comparison plan changed.")
     require(plan["comparison_id"] == name and plan["trials"] == 2 and plan["conditions"] == ["old", "new"], "Invalid comparison plan.")
     views = [replay.load_plan(store, plan[side]["plan_id"]) for side in ("old", "new")]
@@ -91,7 +100,15 @@ def artifact(store, selection):
             "Run does not match the selected replay plan.")
     record = run["records"][0]
     summary = record["result"]["metadata"].get("harbor", {}).get("pi_sdk")
-    activation = ({"status": "observed", "skill_files_read": summary["skill_files_read"]} if summary is not None else {"status": "unknown"})
+    from .discovery import OBSERVATION_LIMIT
+    reads = summary.get("skill_files_read", []) if summary is not None else []
+    observed = summary.get("discovery", {}) if summary is not None else {}
+    activation = {"status": "observed" if reads else "unknown", "skill_files_read": reads,
+                  "discovery": "observed" if observed.get("discovered_paths") else "unknown",
+                  "listing": "observed" if observed.get("listed_paths") else "unknown",
+                  "body_read": "observed" if any(path.endswith("/SKILL.md") for path in reads) else "unknown",
+                  "forced_context": "observed" if observed.get("forced_context") else "unknown",
+                  "observation_limit": OBSERVATION_LIMIT}
     return run, {"status": "recorded", "output": record["result"]["output"], "evaluation": record["evaluation"],
                  "first_failure": next((check for check in record["evaluation"]["checks"] if check["status"] != "pass"), None),
                  "runtime": for_record(record) if record["result"]["status"] == "error" else None,
