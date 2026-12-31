@@ -131,11 +131,12 @@ def experiment_dir(store, experiment_id):
 
 
 def command(store, plan, condition, *, jobs_dir=None):
-    from .pi_oauth import AGENT_IMPORT
+    from .pi_oauth import AGENT_IMPORT, ENVIRONMENT_IMPORT
     root = experiment_dir(store, plan["experiment_id"])
     agent = AGENT_IMPORT if plan.get("pi_oauth") else plan["agent"]
+    environment = ENVIRONMENT_IMPORT if plan.get("pi_oauth") else "docker"
     argv = [*HARBOR_ARGV, "run", "--path", str(root / "tasks"), "--agent=" + agent,
-            "--env=docker", "--n-concurrent=" + str(plan["concurrency"]), "--n-attempts=1", "--max-retries=0",
+            "--env=" + environment, "--n-concurrent=" + str(plan["concurrency"]), "--n-attempts=1", "--max-retries=0",
             "--jobs-dir", str(jobs_dir if jobs_dir is not None else root / "jobs"), "--job-name=" + condition["name"], "--quiet"]
     if plan["model"] is not None:
         argv.append("--model=" + plan["model"])

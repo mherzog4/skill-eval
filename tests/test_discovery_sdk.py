@@ -104,6 +104,8 @@ class DiscoverySdkTests(unittest.TestCase):
         self.instruction.write_text("Synthetic task")
         self.skill = self.home / "agent" / "skills" / "synthetic-skill"
         self.skill.mkdir(parents=True)
+        (self.skill / "references").mkdir()
+        (self.skill / "references" / "note.txt").write_text("Synthetic reference")
         (self.skill / "SKILL.md").write_text("---\nname: synthetic-skill\ndescription: Synthetic\n---\nSYNTHETIC_FULL_BODY")
 
     def run_session(self, mode="natural", loader="ok", events="none"):
@@ -183,6 +185,8 @@ class DiscoverySdkTests(unittest.TestCase):
                 self.assertEqual(len(summary["discovery"]["discovered_paths"]), 0 if mode == "baseline" else 1)
 
     def test_observer_bounds_paths_and_tool_counts_without_retaining_events(self):
+        for index in range(64):
+            (self.skill / f"{index}.txt").write_text("Synthetic reference")
         status, summary = self.run_session(events="overflow")
         self.assertEqual(status, 0)
         self.assertEqual(len(summary["skill_files_read"]), 64)

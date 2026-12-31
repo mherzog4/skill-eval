@@ -579,6 +579,12 @@ also discover exactly the expected name/path, with no diagnostics (including
 warnings) and model invocation enabled, then list that path in the session prompt.
 A failed check is an execution-readiness diagnostic, never an empty treatment.
 
+<!-- Snapshot read observation from skill_eval/pi_runtime/session.mjs and validation from skill_eval/discovery.py -->
+Only files present in the installed snapshot before the prompt count as skill-file
+reads. A file generated later does not enter that observation list. Reading it
+does not prevent artifact grading. Imported observations still must match the
+sealed snapshot.
+
 Reports keep SDK discovery, prompt listing, successful `read` access to `SKILL.md`
 and references, and forced context separate from approved outcome checks. A read
 can cover only part of a file. Bash, aliases and other access are not observed.
@@ -685,6 +691,11 @@ review-note, and runtime-log contents. Exit codes:
 - `2`: invalid input, incompatible or tampered evidence, changed qualification,
   unsupported replay, or stale/missing consent. An error goes to stderr; no valid
   report is issued. `130` means interrupted execution.
+
+<!-- Overall gate status precedence from report in skill_eval/gate.py -->
+Runtime errors take priority over regressions. A confirmed regression takes
+priority over insufficient coverage in another case. Per-case statuses and counts
+retain both findings; incomplete coverage cannot hide a confirmed regression.
 
 A changed input/check/version, missing control, or non-replayable case never
 silently passes. Reports recompute check validity from saved runs. Gate planning
@@ -863,9 +874,14 @@ the full credential store or send a refresh token to Docker. Pi can refresh the
 local login through its normal API. A private temporary file carries the access
 token to each trial. The SDK reads and deletes that file before it starts the
 agent, then keeps access in memory. Host temporary files are removed after each
-condition, including on failure. Cancellation also stops containers recorded in
-the private host ownership journal. Cleanup checks both Docker project and working
-directory labels; it does not remove unrelated containers. A forced `SIGKILL` or
+condition, including on failure.
+
+<!-- Early container ownership and checked cleanup from ScopedDockerEnvironment.start in skill_eval/pi_runtime/adapter.py and Handoff.stop_containers in skill_eval/pi_oauth.py -->
+Scoped Pi uses a fixed Docker adapter that records ownership before container
+startup. A timeout during startup or agent installation therefore leaves an
+ownership record for cleanup. Cancellation also stops recorded containers.
+The journal stays private on the host. Cleanup checks both Docker project and
+working-directory labels; it does not remove unrelated containers. A forced `SIGKILL` or
 power loss can prevent cleanup. Inspect only that job's private files and containers.
 Removing a file does not revoke a token: it keeps its normal account permissions
 and provider expiry. Trust the task and image.

@@ -10,9 +10,27 @@ from pathlib import Path
 
 Pi = import_module("harbor.agents.installed.pi").Pi
 node_install = import_module("harbor.agents.installed.node_install").nvm_node_install_snippet
+docker = import_module("harbor.environments.docker.docker")
 
 PI_PACKAGE = "@earendil-works/pi-coding-agent"
 PI_VERSION = "1.7.0"
+
+
+class ScopedDockerEnvironment(docker.DockerEnvironment):
+    async def start(self, force_build):
+        private_root = Path(os.environ["SKILL_EVAL_PI_AUTH_FILE"]).parent
+        ownership = json.dumps({
+            "project": docker._sanitize_docker_compose_project_name(self.session_id),
+            "directory": str(self.environment_dir.resolve().absolute()),
+        })
+        # Close the host-private journal before Docker can create any resources.
+        descriptor = os.open(private_root / "containers.jsonl", os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(descriptor, "a+", encoding="utf-8") as journal:
+            os.fchmod(journal.fileno(), 0o600)
+            journal.seek(0)
+            if ownership not in journal.read().splitlines():
+                journal.write(ownership + "\n")
+        await super().start(force_build=force_build)
 
 
 class ScopedPi(Pi):
@@ -29,13 +47,6 @@ class ScopedPi(Pi):
             raise ValueError("Scoped Pi OAuth supports only the selected openai-codex provider.")
         host_auth = Path(os.environ["SKILL_EVAL_PI_AUTH_FILE"])
         private_root = host_auth.parent
-        docker = import_module("harbor.environments.docker.docker")
-        ownership = {"project": docker._sanitize_docker_compose_project_name(environment.session_id),
-                     "directory": str(environment.environment_dir.resolve().absolute())}
-        # Record ownership on the host, outside guest mounts, before uploading credentials.
-        with (private_root / "containers.jsonl").open("a", encoding="utf-8") as journal:
-            journal.write(json.dumps(ownership) + "\n")
-        (private_root / "containers.jsonl").chmod(0o600)
         bootstrap = Path(__file__).with_name("session.mjs")
         with tempfile.TemporaryDirectory(dir=private_root, prefix="trial-") as temporary:
             host_instruction = Path(temporary) / "instruction.txt"

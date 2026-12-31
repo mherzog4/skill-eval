@@ -167,7 +167,7 @@ def report(store, name):
                       "case_version_sha256": entry["case_version_sha256"], "pair_sha256": entry["pair_sha256"],
                       "status": status, "criteria": criteria, "evidence": evidence})
     statuses = {case["status"] for case in cases}
-    status = next((s for s in ("runtime_error", "insufficient_coverage", "regression") if s in statuses), "pass")
+    status = next((s for s in ("runtime_error", "regression", "insufficient_coverage") if s in statuses), "pass")
     return {"schema_version": 1, "gate_id": name, "plan_sha256": plan["plan_sha256"], "status": status,
             "execution_approved": approved,
             "exit_code": {"pass": 0, "regression": 1, "runtime_error": 1, "insufficient_coverage": 3}[status],

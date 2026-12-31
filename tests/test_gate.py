@@ -118,6 +118,27 @@ tasks = list(root.iterdir())""")
         self.cli("gate", "report", "release", expected=1)
         self.assertNotIn("wrong answer", out + err)
 
+    def test_confirmed_regression_is_not_hidden_by_another_failed_control(self):
+        from tests import test_execution_guards
+        fixture = test_execution_guards.ExecutionGuardsTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        selection = fixture.multicase()
+        fake = fixture.directory / "fake_harbor.py"
+        fake.write_text(fake.read_text().replace("tasks = list(root.iterdir())", """if mode == 'mixed' and ('-0-candidate' in str(root) or '-1-control' in str(root)):
+    output = 'wrong answer'
+tasks = list(root.iterdir())"""))
+        plan = fixture.cli("gate", "plan", selection, "--name", "mixed")
+        result = fixture.invoke("mixed", "gate", "run", "mixed", *fixture.approvals(plan["plan_sha256"]))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["status"], "regression")
+        self.assertEqual(report["counts"]["regression"], 1)
+        self.assertEqual(report["counts"]["insufficient_coverage"], 1)
+        self.assertEqual([case["status"] for case in report["cases"]], ["regression", "insufficient_coverage"])
+        self.assertEqual(report["cases"][0]["criteria"], [{"criterion_id": "answer", "control": "pass", "candidate": "fail"}])
+        self.assertEqual(fixture.cli("gate", "report", "mixed", expected=1), report)
+
     def test_runtime_errors_and_missing_artifacts_are_not_regressions(self):
         plan, path, spec, _old = self.gate()
         for index, mode in enumerate(("native-error", "process-error", "missing", "timeout")):

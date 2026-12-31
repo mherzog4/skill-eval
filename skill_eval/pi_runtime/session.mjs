@@ -1,5 +1,5 @@
 // Explicit injection is legacy. Installed discovery uses the SDK's default loader in a fresh HOME.
-import { readFile, unlink, writeFile } from "node:fs/promises";
+import { lstat, opendir, readFile, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -44,7 +44,7 @@ try {
   const settingsManager = discovery
     ? sdk.SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false, maxRetries: 0, provider: { maxRetries: 0 } }, cacheWarming: "off" }, { projectTrusted: false })
     : sdk.SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false, maxRetries: 0 } });
-  let resourceLoader, skillRoot, expectedSkill;
+  let resourceLoader, skillRoot, expectedSkill, installedSkillFiles;
   function discoveryUnavailable() {
     summary.failure_code = "discovery_unavailable";
     throw new Error("Installed discovery readiness failed");
@@ -56,6 +56,21 @@ try {
         process.env.HOME !== join(dirname(requestPath), "home")) discoveryUnavailable();
     skillRoot = join(agentDir, "skills", discovery.name);
     expectedSkill = join(skillRoot, "SKILL.md");
+    if (discovery.mode !== "baseline") {
+      installedSkillFiles = new Set();
+      if (!(await lstat(skillRoot)).isDirectory()) discoveryUnavailable();
+      const directories = [skillRoot];
+      let entries = 0;
+      while (directories.length) {
+        const directory = directories.pop();
+        for await (const entry of await opendir(directory)) {
+          if (++entries > 256) discoveryUnavailable();
+          const path = join(directory, entry.name);
+          if (entry.isDirectory()) directories.push(path);
+          else if (entry.isFile()) installedSkillFiles.add(path);
+        }
+      }
+    }
     resourceLoader = new sdk.DefaultResourceLoader({ cwd, agentDir, settingsManager,
       noExtensions: true, noPromptTemplates: true, noThemes: true, noContextFiles: true, noSkills: false });
     await resourceLoader.reload();
@@ -94,7 +109,7 @@ try {
       if (event.toolName === "read" && typeof event.args?.path === "string" && skillRoot &&
           (!discovery || discovery.mode !== "baseline") && reads.size < 64) {
         const path = resolve(cwd, event.args.path);
-        if (path.startsWith(skillRoot + "/")) {
+        if (path.startsWith(skillRoot + "/") && (!discovery || installedSkillFiles?.has(path))) {
           const safe = discovery ? "/skill-eval-installed/skills/" + discovery.name + path.slice(skillRoot.length) : path;
           if (safe.length <= 1000) reads.set(event.toolCallId, safe);
         }

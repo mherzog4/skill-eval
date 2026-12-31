@@ -20,6 +20,7 @@ RUNTIME = Path(__file__).parent / "pi_runtime"
 PI_PACKAGE = "@earendil-works/pi-coding-agent"
 PI_VERSION = "1.7.0"
 AGENT_IMPORT = "_skill_eval_pi:ScopedPi"
+ENVIRONMENT_IMPORT = "_skill_eval_pi:ScopedDockerEnvironment"
 
 
 def sdk_path():
