@@ -119,7 +119,7 @@ def create_server(store, run, port=0, *, capture=None, qualification=None, repla
             if not self.allowed():
                 return
             routes = (() if repeat is not None else ("/api/comparison/decision",) if comparison is not None else () if replay is not None else
-                      ("/api/qualification/propose", "/api/qualification/approve") if qualification is not None else
+                      ("/api/qualification/propose", "/api/qualification/propose-text", "/api/qualification/approve") if qualification is not None else
                       ("/api/capture/preview", "/api/capture/save") if capture is not None else ("/api/label",))
             if self.path not in routes:
                 self.send(404, {"error": "Route not found."})
